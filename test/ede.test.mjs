@@ -1,0 +1,63 @@
+/**
+ * EDE export and job record helpers.
+ *
+ *   node test/ede.test.mjs
+ */
+import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId } from "../src/ede.js";
+
+const out = [];
+const check = (n, ok, extra) => out.push(`${ok ? "pass" : "FAIL"}  ${n}${extra ? `  (${extra})` : ""}`);
+
+const dev = { instance: 2001, name: "PXC-AHU3", ip: "192.168.9.20", location: "Mech room 2", description: "AHU-3" };
+const pts = [
+  { type: 2, instance: 11, short: "AV", name: "AHU3.CLG.PID.Kp", description: "", units: 95, settable: true, notes: "was 4, now 6" },
+  { type: 0, instance: 1, short: "AI", name: "AHU3.DA-T", description: "Discharge air; temp", units: 64, settable: false, notes: "" },
+  { type: 3, instance: 1, short: "BI", name: "AHU3.DA-T", description: "", units: null, settable: false, notes: "line one\nline two" },
+];
+const text = buildEde({ project: "Salmon Creek; Phase 2", author: "David", devices: [{ device: dev, notes: "Retuned CHW valve", points: pts }], date: new Date(2026, 11, 18) });
+const lines = text.split("\r\n").filter(Boolean);
+
+check("header is EDE 2.3", lines[0] === "#Engineering-Data-Exchange - B.I.G.-EU" && lines[5] === "VERSION_OF_LAYOUT;2.3");
+check("project, date and author", lines[1] === "PROJECT_NAME;Salmon Creek, Phase 2" && lines[3] === "TIMESTAMP_OF_LAST_CHANGE;2026-12-18" && lines[4] === "AUTHOR_OF_LAST_CHANGE;David");
+check("column header present", lines[7].startsWith("# keyname;device obj.-instance;object-name"));
+check("CRLF line endings", text.includes("\r\n") && !/[^\r]\n/.test(text));
+
+const rows = lines.slice(8).map((l) => l.split(";"));
+check("every row has 16 columns", rows.every((r) => r.length === 16), rows.map((r) => r.length).join(","));
+check("device object first", rows[0][3] === "8" && rows[0][1] === "2001" && rows[0][2] === "PXC-AHU3" && /Retuned CHW valve/.test(rows[0][5]) && /Mech room 2/.test(rows[0][5]));
+check("points sorted by type then instance", rows.slice(1).map((r) => r[3]).join(",") === "0,2,3");
+const ai = rows[1], av = rows[2], bi = rows[3];
+check("description keeps BACnet text and drops semicolons", ai[5] === "Discharge air, temp");
+check("your note goes in the description", av[5] === "was 4, now 6");
+check("multi-line notes flattened", bi[5] === "line one line two");
+check("settable and units", av[9] === "Y" && ai[9] === "N" && ai[14] === "64" && bi[14] === "");
+check("keynames unique when names repeat", new Set(rows.map((r) => r[0])).size === rows.length && bi[0] === "AHU3.DA-T_2001", rows.map((r) => r[0]).join(" | "));
+
+const two = buildEde({ project: "P", author: "", devices: [
+  { device: { instance: 1, name: "A" }, points: [{ type: 2, instance: 1, name: "SP", units: 64, settable: true }] },
+  { device: { instance: 2, name: "B" }, points: [{ type: 2, instance: 1, name: "SP", units: 64, settable: true }] },
+] }).split("\r\n").filter(Boolean).slice(8).map((l) => l.split(";"));
+check("several devices in one file", two.length === 4 && two[2][3] === "8" && two[3][1] === "2" && new Set(two.map((r) => r[0])).size === 4);
+
+const rec = {
+  id: recordId(dev), project: "Salmon Creek", notes: "Retuned", device: dev, updatedAt: 5,
+  points: {
+    "2:11": { ...pts[0], checked: true },
+    "0:1": { ...pts[1], checked: false, notes: "" },
+    "3:1": { ...pts[2], checked: false },
+  },
+};
+const trimmed = trimRecord(rec);
+check("records keep only ticked or noted points", Object.keys(trimmed.points).sort().join(",") === "2:11,3:1");
+
+const notes = buildNotes([trimmed]);
+check("notes text lists project, device and points", /Salmon Creek/.test(notes) && /\[x\] AV-11/.test(notes) && /\[ \] BI-1/.test(notes) && /line two/.test(notes));
+
+const merged = mergeRecords({ a: { device: dev, updatedAt: 10, project: "new" } }, { a: { device: dev, updatedAt: 5, project: "old" }, b: { device: dev, updatedAt: 1 }, junk: { nope: 1 } });
+check("restore keeps the newer copy and skips junk", merged.a.project === "new" && merged.b && !merged.junk);
+check("safe file names", safeName("Salmon Creek / AHU-3: ph.2") === "Salmon_Creek_AHU-3_ph.2");
+
+console.log(out.join("\n"));
+const failed = out.filter((s) => s.startsWith("FAIL")).length;
+console.log(`\n${out.length - failed}/${out.length} passed`);
+process.exit(failed ? 1 : 0);

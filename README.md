@@ -16,7 +16,10 @@ Two modes:
 **Live** tab — connect to a real controller over BACnet/IP. Scan the
 job-site network, pick a controller, map its setpoint, measurement, output and
 tuning points (gain and Tn for Siemens), watch the loop trend live and,
-with writes switched on, change the tuning with an undo. A browser can't send
+with writes switched on, change the tuning with an undo. Each controller also
+gets a job record: project name, notes, and a ticked list of the points you
+used, each with its own note, exportable as an EDE file (BIG-EU layout 2.3)
+for just those points, or for every point on the controller. A browser can't send
 BACnet itself, so the tab drives a small helper, **Loop Lab Bridge**, that runs on
 the laptop. See [`bacnet-bridge/README.md`](bacnet-bridge/README.md).
 

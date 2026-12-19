@@ -34,7 +34,7 @@ const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const HTTP_PORT = Number(process.env.LOOPLAB_BRIDGE_PORT || 47900);
 
 const ALLOWED_ORIGINS = new Set([
@@ -61,11 +61,18 @@ const OBJ = {
 // The types worth reading names and values for. Binaries, schedules and
 // trend logs are never a setpoint, a measurement or a tuning constant.
 const NUMERIC_TYPES = new Set([0, 1, 2, 12, 45, 46, 48]);
+// Everything listed in the point list (and so available for an EDE export).
+const POINT_TYPES = new Set([0, 1, 2, 3, 4, 5, 12, 13, 14, 19, 45, 46, 48]);
+// Types that carry a Units property.
+const UNIT_TYPES = new Set([0, 1, 2, 45, 46, 48]);
+// Outputs and values take writes; inputs and loops (present value) don't.
+const SETTABLE_TYPES = new Set([1, 2, 4, 5, 14, 19, 45, 46, 48]);
 
 const PROP = {
   objectIdentifier: 75, objectList: 76, objectName: 77, objectType: 79,
   presentValue: 85, priorityArray: 87, units: 117, description: 28,
   vendorName: 121, modelName: 70, vendorIdentifier: 120,
+  location: 58, firmwareRevision: 44, applicationSoftwareVersion: 12,
   // Loop object
   action: 2, controlledVariableValue: 21, controlledVariableUnits: 20,
   setpoint: 108, proportionalConstant: 93, proportionalConstantUnits: 94,
@@ -690,32 +697,49 @@ class BacnetClient {
     return vals.filter((v) => v && v.tag === 12).map((v) => v.value);
   }
 
+  // Every point an engineer would care about: analog, binary, multi-state,
+  // integer and loop objects. Name, present value, units and description,
+  // which is what the Live tab's picker and an EDE export both need.
   async objects(d) {
     const ids = await this.objectList(d);
-    const wanted = ids.filter((o) => NUMERIC_TYPES.has(o.type));
+    const wanted = ids.filter((o) => POINT_TYPES.has(o.type));
+    const plan = (t) => [
+      PROP.objectName,
+      t === 12 ? PROP.controlledVariableValue : PROP.presentValue,
+      PROP.description,
+      ...(t === 12 ? [PROP.controlledVariableUnits] : UNIT_TYPES.has(t) ? [PROP.units] : []),
+    ];
     const refs = [];
-    for (const o of wanted) {
-      refs.push({ type: o.type, instance: o.instance, property: PROP.objectName });
-      if (o.type === 12) refs.push({ type: o.type, instance: o.instance, property: PROP.controlledVariableValue });
-      else refs.push({ type: o.type, instance: o.instance, property: PROP.presentValue });
-      if (o.type === 12) refs.push({ type: o.type, instance: o.instance, property: PROP.controlledVariableUnits });
-      else if (o.type !== 45 && o.type !== 48) refs.push({ type: o.type, instance: o.instance, property: PROP.units });
-    }
-    const vals = await this.readMany(d, refs, 40);
+    for (const o of wanted) for (const p of plan(o.type)) refs.push({ type: o.type, instance: o.instance, property: p });
+    const vals = await this.readMany(d, refs, 60);
     let k = 0;
+    const ok = (v) => v && !v.error;
     const objects = wanted.map((o) => {
-      const name = vals[k++], pv = vals[k++];
-      const units = o.type !== 45 && o.type !== 48 ? vals[k++] : null;
+      const n = plan(o.type).length;
+      const [name, pv, desc, units] = vals.slice(k, k + n); k += n;
       return {
         type: o.type, instance: o.instance,
         typeName: (OBJ[o.type] || [`type-${o.type}`])[0], short: (OBJ[o.type] || [`T${o.type}`])[1],
-        name: name && !name.error ? name.value : `${(OBJ[o.type] || ["obj"])[1]}-${o.instance}`,
-        value: pv && !pv.error ? pv.value : null,
-        units: units && !units.error ? units.value : null,
-        unitsText: units && !units.error ? (UNITS[units.value] ?? `units ${units.value}`) : "",
+        name: ok(name) ? name.value : `${(OBJ[o.type] || ["obj"])[1]}-${o.instance}`,
+        value: ok(pv) ? pv.value : null,
+        description: ok(desc) && typeof desc.value === "string" ? desc.value : "",
+        units: ok(units) ? units.value : null,
+        unitsText: ok(units) ? (UNITS[units.value] ?? `units ${units.value}`) : "",
+        numeric: NUMERIC_TYPES.has(o.type),
+        settable: SETTABLE_TYPES.has(o.type),
       };
     });
-    return { objects, total: ids.length };
+
+    const dp = [PROP.objectName, PROP.vendorName, PROP.modelName, PROP.description, PROP.location,
+      PROP.firmwareRevision, PROP.applicationSoftwareVersion];
+    const dv = await this.readMany(d, dp.map((p) => ({ type: 8, instance: d.instance, property: p }))).catch(() => []);
+    const dval = (i) => (ok(dv[i]) && typeof dv[i].value === "string" ? dv[i].value : "");
+    const device = {
+      ...describeDevice(d),
+      name: dval(0) || d.name || null, vendor: dval(1) || d.vendor || null, model: dval(2) || d.model || null,
+      description: dval(3), location: dval(4), firmware: dval(5), application: dval(6),
+    };
+    return { objects, total: ids.length, device };
   }
 
   // Loop objects carry the whole PID in one place. Read the parts we map.
@@ -855,7 +879,7 @@ function createServer({ client, log, config, persist = true }) {
       const d = client.device(b.device);
       log(`reading the object list of device ${d.instance}`);
       const r = await client.objects(d);
-      log(`device ${d.instance}: ${r.objects.length} numeric points of ${r.total} objects`);
+      log(`device ${d.instance}: ${r.objects.length} points of ${r.total} objects`);
       return r;
     },
 

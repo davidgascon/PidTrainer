@@ -411,7 +411,7 @@ function makeCall() {
    to 00 when something changes how the thing is used: a new mode, a change
    to how runs are scored, a controller flavour. Edit it here and nowhere
    else; the footer reads from this. */
-const VERSION = "03.00";
+const VERSION = "04.00";
 
 // How many disturbances a challenge run throws after the first settle.
 // Date a record was set. Short, and no time of day — nobody cares that a

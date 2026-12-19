@@ -28,8 +28,8 @@ function makeDevice({ instance = 2001, segmentation = true, maxApdu = 480, fille
     objs.set(`${type}:${inst}`, o);
     return o;
   };
-  add(DEV, instance, { [PROP.objectName]: str("PXC-FAKE-01"), [PROP.vendorName]: str("Siemens Building Technologies"), [PROP.modelName]: str("PXC Fake"), [PROP.objectIdentifier]: { tag: 12, value: { type: DEV, instance } } });
-  const da = add(AI, 1, { [PROP.objectName]: str("AHU3.DA-T"), [PROP.presentValue]: real(58), [PROP.units]: en(64) });
+  add(DEV, instance, { [PROP.objectName]: str("PXC-FAKE-01"), [PROP.vendorName]: str("Siemens Building Technologies"), [PROP.modelName]: str("PXC Fake"), [PROP.location]: str("Mech room 2"), [PROP.description]: str("AHU-3 controller"), [PROP.objectIdentifier]: { tag: 12, value: { type: DEV, instance } } });
+  const da = add(AI, 1, { [PROP.objectName]: str("AHU3.DA-T"), [PROP.presentValue]: real(58), [PROP.units]: en(64), [PROP.description]: str("Discharge air temp") });
   const sp = add(AV, 10, { [PROP.objectName]: str("AHU3.DA-T.SP"), [PROP.presentValue]: real(55), [PROP.units]: en(64) }, true);
   const k = add(AV, 11, { [PROP.objectName]: str("AHU3.CLG.PID.Kp"), [PROP.presentValue]: real(4), [PROP.units]: en(95) });
   const tn = add(AV, 12, { [PROP.objectName]: str("AHU3.CLG.PID.Tn"), [PROP.presentValue]: real(120), [PROP.units]: en(73) });
@@ -41,7 +41,8 @@ function makeDevice({ instance = 2001, segmentation = true, maxApdu = 480, fille
     [PROP.integralConstant]: real(0.5), [PROP.integralConstantUnits]: en(100),
     [PROP.derivativeConstant]: real(0), [PROP.derivativeConstantUnits]: en(73), [PROP.action]: en(0),
   });
-  add(BI, 1, { [PROP.objectName]: str("AHU3.SF-S"), [PROP.presentValue]: en(1) });
+  add(BI, 1, { [PROP.objectName]: str("AHU3.SF-S"), [PROP.presentValue]: en(1), [PROP.description]: str("Supply fan status") });
+  add(19, 1, { [PROP.objectName]: str("AHU3.OCC-MODE"), [PROP.presentValue]: { tag: 2, value: 2 } });
   for (let i = 0; i < fillers; i++) add(AV, 1000 + i, { [PROP.objectName]: str(`AHU3.SPARE.${String(i).padStart(3, "0")}`), [PROP.presentValue]: real(i), [PROP.units]: en(95) });
 
   const pv = (o) => (o.pa ? (o.pa.find((x) => x !== null) ?? o.rd) : o.props.get(PROP.presentValue).value);

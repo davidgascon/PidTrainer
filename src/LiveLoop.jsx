@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import JobRecord from "./JobRecord.jsx";
+import { loadRecords, saveRecords, trimRecord, mergeRecords, recordId, pointKey, buildEde, buildNotes, download, safeName } from "./ede.js";
 
 /* ============================================================
    LIVE — tune a real controller through the Loop Lab Bridge
@@ -14,6 +16,12 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 const BRIDGE = "http://127.0.0.1:47900";
 const DOWNLOAD = "https://github.com/davidgascon/pidtrainer/releases/download/bridge-latest/LoopLabBridge.exe";
 const POLL_MS = 2000;
+const BRIDGE_WANTED = "1.1.0";   // descriptions, binary points, device details
+const older = (a, b) => {
+  const x = String(a || "0").split(".").map(Number), y = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+};
 const KEEP_S = 7200;
 
 // BACnet property ids the page needs to know about
@@ -160,7 +168,7 @@ export default function LiveLoop({ ui, version }) {
   const roles = ROLES[flavour];
 
   const openDevice = async (d) => {
-    setDev(d); setPoints(null); setErr(null); setBusy("points");
+    setDev(d); setPoints(null); setErr(null); setBusy("points"); setDevInfo(null);
     const saved = store.get(`looplab.live.${d.instance}`);
     setMap(saved?.map || {});
     if (saved?.flavour) setFlavour(saved.flavour);
@@ -168,6 +176,7 @@ export default function LiveLoop({ ui, version }) {
     try {
       const r = await bridge("/objects", { device: d.instance }, { timeout: 120000 });
       setPoints(r.objects); setTotal(r.total);
+      if (r.device) setDevInfo(r.device);
     } catch (e) { setErr(e.message); }
     setBusy(null);
   };
@@ -208,6 +217,35 @@ export default function LiveLoop({ ui, version }) {
   const [confirm, setConfirm] = useState(null);
   const [notice, setNotice] = useState(null);
   const [span, setSpan] = useState(300);
+
+  /* ---------- job records ---------- */
+  const [records, setRecords] = useState(() => loadRecords());
+  const [devInfo, setDevInfo] = useState(null);
+  const [author, setAuthorState] = useState(() => store.get("looplab.author") || "");
+  const [viewing, setViewing] = useState(null);       // record id opened offline
+  const [deleting, setDeleting] = useState(null);
+  const setAuthor = (a) => { setAuthorState(a); store.set("looplab.author", a); };
+
+  const blankRecord = (device) => ({
+    id: recordId(device), project: store.get("looplab.project") || "", notes: "", points: {}, device, createdAt: Date.now(),
+  });
+  // Records are only written once there's something in them: opening a
+  // controller to look around doesn't leave a record behind.
+  const updateRecord = useCallback((id, fn, device) => {
+    setRecords((all) => {
+      const base = all[id] || blankRecord(device);
+      const r = fn(base);
+      const next = trimRecord({ ...r, device: device ? { ...r.device, ...device } : r.device, updatedAt: Date.now() });
+      if (next.project) store.set("looplab.project", next.project);
+      const out = { ...all, [id]: next };
+      saveRecords(out);
+      return out;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const liveDevice = dev ? { ...dev, ...(devInfo || {}), name: devInfo?.name || dev.name } : null;
+  const liveId = dev ? recordId(dev) : null;
+  const liveRecord = dev ? (records[liveId] || blankRecord(liveDevice)) : null;
   const t0 = useRef(null);
 
   function resetLive() {
@@ -218,6 +256,21 @@ export default function LiveLoop({ ui, version }) {
 
   const mapped = roles.filter((r) => map[r.id]);
   const mapKey = JSON.stringify(mapped.map((r) => [r.id, map[r.id].type, map[r.id].instance, map[r.id].property]));
+
+  // Anything you map for tuning is a point you used: tick it in the record.
+  useEffect(() => {
+    if (!dev || !points || !mapped.length) return;
+    const want = mapped.map((r) => points.find((p) => p.type === map[r.id].type && p.instance === map[r.id].instance)).filter(Boolean);
+    const rec = records[liveId];
+    const missing = want.filter((p) => !rec?.points?.[pointKey(p)]?.checked);
+    if (!missing.length) return;
+    updateRecord(liveId, (r) => {
+      const pts = { ...r.points };
+      for (const p of missing) pts[pointKey(p)] = { notes: "", ...(pts[pointKey(p)] || {}), type: p.type, instance: p.instance, short: p.short, name: p.name, description: p.description || "", units: p.units ?? null, unitsText: p.unitsText || "", settable: !!p.settable, checked: true };
+      return { ...r, points: pts };
+    }, liveDevice);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dev, points, mapKey]);
 
   useEffect(() => {
     if (!dev || !mapped.length) return;
@@ -307,6 +360,84 @@ export default function LiveLoop({ ui, version }) {
     }
   };
 
+  /* ---------- saved records, grouped by project ---------- */
+  const fileRef = useRef(null);
+  const restore = (file) => {
+    if (!file) return;
+    const fr = new FileReader();
+    fr.onload = () => {
+      try {
+        const data = JSON.parse(String(fr.result));
+        const incoming = data.records || data;
+        setRecords((all) => { const out = mergeRecords(all, incoming); saveRecords(out); return out; });
+        setNotice({ bad: false, text: `Restored ${Object.keys(incoming).length} record${Object.keys(incoming).length === 1 ? "" : "s"}.` });
+      } catch { setErr("That file isn't a Loop Lab records backup."); }
+    };
+    fr.readAsText(file);
+  };
+  const ticked = (r) => Object.values(r.points || {}).filter((p) => p.checked);
+  const projectEde = (proj, list) => {
+    const text = buildEde({ project: proj, author, devices: list.map((r) => ({ device: r.device, notes: r.notes, points: ticked(r) })) });
+    download(`${safeName(proj)}_EDE.csv`, text);
+  };
+
+  // Plain function, not a component: defined inside LiveLoop, a component
+  // would remount on every poll.
+  function savedRecords() {
+    const list = Object.values(records).filter((r) => r && r.device).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (!list.length) return null;
+    const projects = [...new Set(list.map((r) => r.project || ""))];
+    return (
+      <div style={card}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div style={h2}>Saved job records</div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button onClick={() => download(`looplab-records-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: "Loop Lab", records }, null, 2), "application/json")}
+              style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Back up</button>
+            <button onClick={() => fileRef.current && fileRef.current.click()} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Restore</button>
+            <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: "none" }}
+              onChange={(e) => { restore(e.target.files[0]); e.target.value = ""; }} />
+          </div>
+        </div>
+        <div style={{ ...small, marginTop: 2 }}>Kept in this browser only. Back up to move them to another computer.</div>
+        {projects.map((proj) => {
+          const rs = list.filter((r) => (r.project || "") === proj);
+          const n = rs.reduce((a, r) => a + ticked(r).length, 0);
+          return (
+            <div key={proj || "_"} style={{ marginTop: 12, borderTop: `1px solid ${C.chassisDark}`, paddingTop: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ fontFamily: FONT_D, fontSize: 18, fontWeight: 700 }}>{proj || "No project name"}</div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button disabled={!n} onClick={() => projectEde(proj || "Loop Lab export", rs)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>
+                    Project EDE · {rs.length} device{rs.length === 1 ? "" : "s"}
+                  </button>
+                  <button onClick={() => download(`${safeName(proj || "loop-lab")}_notes.txt`, buildNotes(rs), "text/plain")} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Notes</button>
+                </div>
+              </div>
+              {rs.map((r) => (
+                <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "7px 9px", background: C.paper, borderRadius: 4, border: `1px solid ${C.chassisDark}` }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>{r.device.name || `Device ${r.device.instance}`}</div>
+                    <div style={{ fontSize: 11.5, color: C.label }}>
+                      {r.device.instance} · {r.device.ip} · {ticked(r).length} ticked · {r.updatedAt ? new Date(r.updatedAt).toLocaleDateString() : ""}
+                    </div>
+                  </div>
+                  <button onClick={() => setViewing(r.id)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Open</button>
+                  {deleting === r.id ? (
+                    <button onClick={() => { setRecords((all) => { const o = { ...all }; delete o[r.id]; saveRecords(o); return o; }); setDeleting(null); }}
+                      style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13, background: C.fault, color: "#fff" }}>Delete?</button>
+                  ) : (
+                    <button onClick={() => setDeleting(r.id)} aria-label="Delete record" style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>✕</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   /* ---------- render ---------- */
   const bound = status?.bound;
   const ifaces = status?.interfaces || [];
@@ -319,7 +450,7 @@ export default function LiveLoop({ ui, version }) {
   };
 
   const shown = points
-    ? points.filter((p) => !filter || `${p.name} ${p.short}-${p.instance}`.toLowerCase().includes(filter.toLowerCase()))
+    ? points.filter((p) => p.numeric !== false).filter((p) => !filter || `${p.name} ${p.short}-${p.instance}`.toLowerCase().includes(filter.toLowerCase()))
     : [];
 
   return (
@@ -354,6 +485,12 @@ export default function LiveLoop({ ui, version }) {
                 {link === "ok" ? `connected · v${status.version}` : link === "missing" ? "not running" : "looking…"}
               </span>
             </div>
+            {link === "ok" && older(status.version, BRIDGE_WANTED) && (
+              <div style={{ ...small, marginTop: 6, padding: "7px 9px", background: C.amber, color: "#241a05", borderRadius: 4 }}>
+                There's a newer bridge. It adds point descriptions, binary and multi-state points and device details for EDE exports.{" "}
+                <a href={DOWNLOAD} style={{ color: "#241a05", fontWeight: 600 }}>Download it</a>, close the old window and run the new one.
+              </div>
+            )}
 
             {link === "missing" && (
               <div style={{ ...small, marginTop: 6 }}>
@@ -475,7 +612,7 @@ export default function LiveLoop({ ui, version }) {
                 </div>
               </div>
               <div style={{ ...small, marginTop: 4 }}>
-                {busy === "points" ? "Reading the controller's point list…" : points ? `${points.length} numeric points of ${total} objects.` : "No point list yet."}
+                {busy === "points" ? "Reading the controller's point list…" : points ? `${points.filter((p) => p.numeric !== false).length} analog and loop points to pick from (${total} objects in the controller).` : "No point list yet."}
                 {" "}Tap a row to choose its point. Picking a BACnet Loop object fills in the rest.
               </div>
 
@@ -553,9 +690,36 @@ export default function LiveLoop({ ui, version }) {
         </div>
       </div>
 
+      {dev && points && (
+        <div style={card}>
+          <div style={h2}>5 · Job record and EDE export</div>
+          <div style={{ ...small, marginBottom: 8 }}>
+            Saved in this browser as you type. Points you map above are ticked for you.
+          </div>
+          <JobRecord ui={ui} record={liveRecord} livePoints={points} author={author} setAuthor={setAuthor}
+            update={(fn) => updateRecord(liveId, fn, liveDevice)} />
+        </div>
+      )}
+
+      {savedRecords()}
+
       <div style={{ textAlign: "center", fontSize: 11, color: C.label, padding: "14px 0 6px" }}>
         Loop Lab · live mode · v{version}
       </div>
+
+      {viewing && records[viewing] && (
+        <Modal onClose={() => setViewing(null)} wide>
+          <div style={{ background: C.bezel, color: C.paper, padding: "14px 16px" }}>
+            <div style={{ fontFamily: FONT_D, fontSize: 12.5, letterSpacing: 1.4, opacity: 0.85, fontWeight: 600, color: C.gridBold }}>JOB RECORD</div>
+            <div style={{ fontFamily: FONT_D, fontSize: 25, fontWeight: 700, lineHeight: 1.1 }}>{records[viewing].device.name || `Device ${records[viewing].device.instance}`}</div>
+          </div>
+          <div style={{ padding: 14 }}>
+            <JobRecord ui={ui} record={records[viewing]} livePoints={null} author={author} setAuthor={setAuthor}
+              update={(fn) => updateRecord(viewing, fn)} />
+            <button onClick={() => setViewing(null)} style={{ ...btn(false), width: "100%", marginTop: 10 }}>Close</button>
+          </div>
+        </Modal>
+      )}
 
       {picking && (
         <Modal onClose={() => { setPicking(null); setFilter(""); }} wide>

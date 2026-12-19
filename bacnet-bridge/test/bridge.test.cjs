@@ -84,16 +84,18 @@ function call(port, method, path, body, { origin = "http://localhost:5173", host
 
     r = await api("POST", "/objects", { device: 2001 });
     const objs = r.json ? r.json.objects : [];
-    check("object list read (segmented)", r.status === 200 && objs.length === 306 && segDev.stats.segmentsSent > 2,
+    check("object list read (segmented)", r.status === 200 && objs.length === 308 && segDev.stats.segmentsSent > 2,
       `${objs.length} points, ${segDev.stats.segmentsSent} segments`);
     const daT = objs.find((o) => o.name === "AHU3.DA-T");
-    check("points carry names, values and units", daT && daT.short === "AI" && typeof daT.value === "number" && daT.unitsText === "°F");
-    check("binary points are left out", !objs.some((o) => o.type === 3));
+    check("points carry names, values, units and descriptions", daT && daT.short === "AI" && typeof daT.value === "number" && daT.unitsText === "°F" && daT.description === "Discharge air temp" && daT.numeric && !daT.settable);
+    const sfS = objs.find((o) => o.type === 3), mv = objs.find((o) => o.type === 19);
+    check("binary and multi-state points included", sfS && sfS.name === "AHU3.SF-S" && sfS.value === 1 && !sfS.numeric && mv && mv.value === 2 && mv.settable);
+    check("device details come with the point list", r.json.device && r.json.device.location === "Mech room 2" && r.json.device.model === "PXC Fake", JSON.stringify(r.json.device));
     const loopObj = objs.find((o) => o.type === 12);
     check("loop objects listed with their measurement", loopObj && loopObj.name === "AHU3.CLG.LOOP" && loopObj.unitsText === "°F");
 
     r = await api("POST", "/objects", { device: 2002 });
-    check("object list read from a device that can't segment", r.status === 200 && r.json.objects.length === 66 && smallDev.stats.aborts > 0,
+    check("object list read from a device that can't segment", r.status === 200 && r.json.objects.length === 68 && smallDev.stats.aborts > 0,
       `${r.json && r.json.objects.length} points, ${smallDev.stats.aborts} aborts`);
 
     r = await api("POST", "/read", { device: 2001, points: [
