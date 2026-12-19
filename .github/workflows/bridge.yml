@@ -1,0 +1,72 @@
+name: build bridge exe
+
+# Builds LoopLabBridge.exe, the helper the Live tab talks to, and publishes it
+# to a rolling GitHub release called "bridge-latest". The Live tab's download
+# button points at that release, so every push that touches the bridge
+# replaces the download with the new build.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bacnet-bridge/**"
+      - ".github/workflows/bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node bacnet-bridge/test/bridge.test.cjs
+
+  exe:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: bacnet-bridge
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # Node's single executable application: the script is baked into a
+      # copy of node.exe, so the techs need nothing installed.
+      - name: Build LoopLabBridge.exe
+        run: |
+          node --experimental-sea-config sea-config.json
+          Copy-Item (Get-Command node).Source LoopLabBridge.exe
+          npx --yes postject@1.0.0-alpha.6 LoopLabBridge.exe NODE_SEA_BLOB sea-prep.blob `
+            --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
+
+      - name: Check the exe runs
+        run: |
+          $v = (./LoopLabBridge.exe --version | Out-String).Trim()
+          $want = (Select-String -Path bridge.cjs -Pattern 'const VERSION = "(.+)"').Matches[0].Groups[1].Value
+          if ($v -ne $want) { throw "exe reported '$v', expected '$want'" }
+          Write-Host "LoopLabBridge.exe $v"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LoopLabBridge
+          path: bacnet-bridge/LoopLabBridge.exe
+
+      - name: Publish to the bridge-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view bridge-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create bridge-latest --title "Loop Lab Bridge" --latest=false `
+              --notes "Helper for the Loop Lab Live tab. Download LoopLabBridge.exe, run it, leave the window open. Rebuilt automatically whenever the bridge changes."
+          }
+          gh release upload bridge-latest LoopLabBridge.exe --clobber

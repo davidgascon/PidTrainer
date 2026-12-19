@@ -4,3 +4,5 @@ dist
 .env.*
 *.log
 .DS_Store
+bacnet-bridge/*.blob
+bacnet-bridge/*.exe

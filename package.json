@@ -10,8 +10,11 @@
     "preview": "vite preview --host --port 4173",
     "test": "node test/smoke.mjs",
     "test:api": "node test/api.test.mjs",
-    "test:all": "npm run test && npm run test:api && npm run test:challenge",
-    "test:challenge": "node test/challenge.test.mjs"
+    "test:all": "npm run test && npm run test:api && npm run test:challenge && npm run test:bridge",
+    "test:challenge": "node test/challenge.test.mjs",
+    "test:bridge": "node bacnet-bridge/test/bridge.test.cjs",
+    "bridge": "node bacnet-bridge/bridge.cjs",
+    "bridge:fake": "node bacnet-bridge/test/fake-device.cjs"
   },
   "dependencies": {
     "@fontsource/barlow-semi-condensed": "^5.3.0",

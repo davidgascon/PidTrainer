@@ -13,6 +13,13 @@ Two modes:
   fault, nothing labelled. Tune it, verify two recoveries, sign off, then find
   out what was actually wrong.
 
+**Live** tab — connect to a real controller over BACnet/IP. Scan the
+job-site network, pick a controller, map its setpoint, measurement, output and
+tuning points (gain and Tn for Siemens), watch the loop trend live and,
+with writes switched on, change the tuning with an undo. A browser can't send
+BACnet itself, so the tab drives a small helper, **Loop Lab Bridge**, that runs on
+the laptop. See [`bacnet-bridge/README.md`](bacnet-bridge/README.md).
+
 Two controller flavours: **Generic** (proportional band, integral time,
 derivative time) and **Siemens** (gain and Tn only, with an error coefficient
 for loops whose required gain falls off the end of the dial).

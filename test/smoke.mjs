@@ -100,6 +100,15 @@ check('read more expands', txt().length > before + 300 && !find('Read more'));
 await click(find('Back to the loop'), 200);
 check('help closes', !has('Cliff notes'));
 
+// Live tab: with no bridge running it must explain itself, not crash.
+// The bridge check gives up after 3 s, so wait well past that on CI.
+await click(find('Live'), 300);
+check('live tab opens', has('Loop Lab Bridge') && has('Tune a real controller'));
+await wait(4500);
+check('live tab offers the bridge download', has('not running') && has('Download LoopLabBridge.exe'));
+await click(find('Train'), 600);
+check('back to training from live', has('Controller settings'));
+
 console.log(out.join("\n"));
 console.log("\nconsole errors:", w.__probs.length ? w.__probs.slice(0, 3) : "none");
 

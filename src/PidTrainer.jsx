@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import LiveLoop from "./LiveLoop.jsx";
 
 /* ============================================================
    LOOP LAB — HVAC PID tuning trainer
@@ -410,7 +411,7 @@ function makeCall() {
    to 00 when something changes how the thing is used: a new mode, a change
    to how runs are scored, a controller flavour. Edit it here and nowhere
    else; the footer reads from this. */
-const VERSION = "02.06";
+const VERSION = "03.00";
 
 // How many disturbances a challenge run throws after the first settle.
 // Date a record was set. Short, and no time of day — nobody cares that a
@@ -1534,6 +1535,9 @@ function Nav({ view, setView, chal, onExit }) {
       <button onClick={() => setView("board")} style={tab(view === "board" || !!chal)}>
         Challenges
       </button>
+      <button onClick={() => { if (chal) onExit(); setView("live"); }} style={tab(view === "live")}>
+        Live
+      </button>
     </div>
   );
 }
@@ -1799,7 +1803,7 @@ export default function App() {
       return CHALLENGES.some((x) => x.id === c) ? c : null;
     } catch { return null; }
   })();
-  const [view, setView] = useState(shared ? "board" : "train");   // train | board
+  const [view, setView] = useState(shared ? "board" : "train");   // train | board | live
   const [chal, setChal] = useState(null);           // active challenge definition
   const [result, setResult] = useState(null);       // finished run awaiting a name
   const [name, setName] = useState("");
@@ -1810,7 +1814,7 @@ export default function App() {
   const sim = useRef(makeSim(L[0]));
   const R = useRef({});
   R.current = {
-    g, run, speed, l, mode, chal,
+    g, run, speed, l, mode, chal, view,
     finish: (secs) => { setRun(false); setResult({ seconds: secs, challenge: chal }); },
   };
 
@@ -1904,7 +1908,8 @@ export default function App() {
       }
 
       ui += real;
-      if (ui > 0.06) {
+      // Nothing on screen to update while the Live tab is open
+      if (ui > 0.06 && R.current.view !== "live") {
         ui = 0;
         const s = sim.current;
         setV({ pv: s.pv, sp: s.sp, u: s.out, t: s.t, hist: s.hist.slice(), verified: s.verified, travel: (s.travel / Math.max(1, s.t)) * 3600, event: s.event, passes: s.passes, worst: s.worst });
@@ -1937,6 +1942,16 @@ export default function App() {
   const card = { background: C.chassis, border: `1px solid ${C.chassisDark}`, borderRadius: 5, padding: 14, marginTop: 10 };
 
   const groups = [...new Set(L.map((x) => x.group))];
+
+  if (view === "live") {
+    return (
+      <div style={{ background: C.chassis, minHeight: "100vh", padding: 12, fontFamily: FONT_B, color: C.ink }}>
+        <style>{sheet}</style>
+        <Nav view={view} setView={setView} chal={chal} onExit={exitChallenge} />
+        <LiveLoop ui={{ C, FONT_D, FONT_B, btn, btnSm, Modal, Chart }} version={VERSION} />
+      </div>
+    );
+  }
 
   if (view === "board") {
     return (

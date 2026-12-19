@@ -28,6 +28,8 @@ jobs:
       - run: npm test
       - run: npm run test:api
       - run: npm run test:challenge
+      # Real UDP between the BACnet bridge and two fake controllers on loopback
+      - run: npm run test:bridge
 
   publish:
     needs: test
