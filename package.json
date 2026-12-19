@@ -10,10 +10,11 @@
     "preview": "vite preview --host --port 4173",
     "test": "node test/smoke.mjs",
     "test:api": "node test/api.test.mjs",
-    "test:all": "npm run test && npm run test:api && npm run test:challenge && npm run test:ede && npm run test:bridge",
+    "test:all": "npm run test && npm run test:api && npm run test:challenge && npm run test:ede && npm run test:records && npm run test:bridge",
     "test:challenge": "node test/challenge.test.mjs",
     "test:bridge": "node bacnet-bridge/test/bridge.test.cjs",
     "test:ede": "node test/ede.test.mjs",
+    "test:records": "node test/records.test.mjs",
     "bridge": "node bacnet-bridge/bridge.cjs",
     "bridge:fake": "node bacnet-bridge/test/fake-device.cjs"
   },

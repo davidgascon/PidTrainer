@@ -3,7 +3,7 @@
  *
  *   node test/ede.test.mjs
  */
-import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId } from "../src/ede.js";
+import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId, formatValue, applyFacets, withFacet, mergePoints } from "../src/ede.js";
 
 const out = [];
 const check = (n, ok, extra) => out.push(`${ok ? "pass" : "FAIL"}  ${n}${extra ? `  (${extra})` : ""}`);
@@ -38,6 +38,28 @@ const two = buildEde({ project: "P", author: "", devices: [
   { device: { instance: 2, name: "B" }, points: [{ type: 2, instance: 1, name: "SP", units: 64, settable: true }] },
 ] }).split("\r\n").filter(Boolean).slice(8).map((l) => l.split(";"));
 check("several devices in one file", two.length === 4 && two[2][3] === "8" && two[3][1] === "2" && new Set(two.map((r) => r[0])).size === 4);
+
+const withF = buildEde({ project: "P", author: "", devices: [{ device: dev, points: [pts[1]], facets: { "0:1:85": { units: 62, decimals: 1 } } }] })
+  .split("\r\n").filter(Boolean).slice(8).map((l) => l.split(";"));
+check("a units facet changes the EDE unit code", withF[1][14] === "62");
+check("formatValue honours decimals", formatValue(55.2849, 1) === "55.3" && formatValue(55.2849, 0) === "55" && formatValue(55.2849, null) === "55.28" && formatValue(7, null) === "7");
+const look = applyFacets({ units: 58, decimals: 2 }, "Pa");
+check("facets relabel units", look.unitsText === "inWC" && look.decimals === 2 && applyFacets(null, "°F").unitsText === "°F" && applyFacets({ text: "%open" }, "%").unitsText === "%open");
+const wf = withFacet({ facets: { a: { units: 1 } } }, "a", { units: null, text: null, decimals: null });
+check("an all-default facet is removed", !("a" in wf.facets));
+
+const all = [
+  { type: 0, instance: 1, short: "AI", name: "DA-T", units: 64 },
+  { type: 2, instance: 11, short: "AV", name: "Kp", units: 95, settable: true },
+  { type: 2, instance: 12, short: "AV", name: "Tn", units: 73, settable: true },
+];
+const merged2 = mergePoints(all, { points: { "2:11": { checked: true, notes: "raised" }, "5:9": { type: 5, instance: 9, name: "gone", checked: true } } });
+check("merge lays ticks over the full list and keeps vanished points", merged2.length === 4 && merged2[1].checked && merged2[1].notes === "raised" && !merged2[0].checked && merged2[3].name === "gone");
+const full = buildEde({ project: "P", author: "", markUsed: true, devices: [{ device: dev, points: merged2 }] })
+  .split("\r\n").filter(Boolean).slice(9).map((l) => l.split(";"));
+check("full export flags used points", full.length === 4 && full.filter((r) => r[5].startsWith("[USED]")).length === 2 && full.find((r) => r[2] === "Kp")[5] === "[USED] | raised" && full.find((r) => r[2] === "DA-T")[5] === "");
+const usedOnly = buildEde({ project: "P", author: "", devices: [{ device: dev, points: merged2.filter((p) => p.checked) }] });
+check("used-only export has no marker", !usedOnly.includes("[USED]"));
 
 const rec = {
   id: recordId(dev), project: "Salmon Creek", notes: "Retuned", device: dev, updatedAt: 5,

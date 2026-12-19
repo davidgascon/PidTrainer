@@ -20,10 +20,73 @@ const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate(
 const cell = (v) => (v == null ? "" : String(v).replace(/\s*[\r\n]+\s*/g, " ").replace(/;/g, ",").trim());
 
 export const pointKey = (p) => `${p.type}:${p.instance}`;
+
+/* ---------- facets ----------
+   Display settings per value, like Niagara facets: which units to show and
+   how many decimals. Keyed by object and property, because one BACnet Loop
+   object holds a setpoint, a measurement and the constants, and each wants
+   its own. Facets relabel; they never convert. Showing a °C point as °F
+   changes the label, not the number. */
+
+// Property whose value a point-list row shows: a loop's measurement,
+// everything else its present value.
+export const listProp = (p) => (p.type === 12 ? 21 : 85);
+export const facetKey = (type, instance, property) => `${type}:${instance}:${property ?? 85}`;
+
+// Common HVAC engineering units with their BACnet codes.
+export const UNIT_OPTIONS = [
+  ["Temperature", [[64, "°F"], [62, "°C"], [63, "K"], [120, "Δ°F"], [122, "ΔK"]]],
+  ["Humidity and air quality", [[29, "%RH"], [96, "ppm"]]],
+  ["Pressure", [[58, "inWC"], [53, "Pa"], [54, "kPa"], [56, "psi"], [55, "bar"]]],
+  ["Flow and velocity", [[84, "cfm"], [87, "L/s"], [135, "m³/h"], [85, "m³/s"], [89, "gpm"], [88, "L/min"], [77, "fpm"], [74, "m/s"]]],
+  ["Percent and ratio", [[98, "%"], [95, "no units"]]],
+  ["Time and rate", [[73, "s"], [72, "min"], [71, "h"], [100, "/min"], [101, "/s"]]],
+  ["Electrical and power", [[47, "W"], [48, "kW"], [19, "kWh"], [5, "V"], [3, "A"], [2, "mA"], [27, "Hz"], [104, "rpm"], [50, "Btu/h"], [52, "tons"]]],
+];
+export const UNIT_TEXT = Object.fromEntries(UNIT_OPTIONS.flatMap(([, list]) => list).map(([c, t]) => [c, c === 95 ? "" : t]));
+
+// The units text and decimals to show for a value, facets first.
+export function applyFacets(f, unitsText) {
+  const text = f && f.text != null ? f.text : f && f.units != null ? (UNIT_TEXT[f.units] ?? unitsText) : unitsText;
+  return { unitsText: text || "", decimals: f && Number.isInteger(f.decimals) ? f.decimals : null };
+}
+
+// Set or clear one facet on a record. An all-default facet is removed.
+export function withFacet(r, key, f) {
+  const facets = { ...(r.facets || {}) };
+  if (!f || (f.units == null && f.text == null && f.decimals == null)) delete facets[key];
+  else facets[key] = f;
+  return { ...r, facets };
+}
+
+export function formatValue(v, decimals) {
+  if (typeof v === "boolean") return v ? "1" : "0";
+  if (typeof v !== "number" || !Number.isFinite(v)) return v == null ? "—" : String(v);
+  if (decimals != null) return v.toFixed(decimals);
+  if (Number.isInteger(v)) return String(v);
+  return Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
+}
 export const recordId = (dev) => `${dev.instance}:${dev.name || ""}`;
 
-// The point's own BACnet description and your note, both kept.
-const describe = (p) => [p.description, p.notes].map((s) => (s || "").trim()).filter(Boolean).join(" | ");
+// The point's own BACnet description and your note, both kept. In a full
+// export the points you used are flagged at the front, where they're easy
+// to spot and to filter on in Excel or the importing tool.
+export const USED_MARK = "[USED]";
+const describe = (p, mark) => [mark && p.checked ? USED_MARK : "", p.description, p.notes]
+  .map((s) => (s || "").trim()).filter(Boolean).join(" | ");
+
+// The whole point list with your ticks and notes laid over it. Points you
+// ticked that have since gone from the controller are kept, not dropped.
+export function mergePoints(all, record) {
+  const saved = (record && record.points) || {};
+  const seen = new Set();
+  const out = (all || []).map((p) => {
+    const k = pointKey(p); seen.add(k);
+    return { ...p, checked: !!saved[k]?.checked, notes: saved[k]?.notes || "" };
+  });
+  for (const [k, p] of Object.entries(saved)) if (!seen.has(k)) out.push({ ...p, checked: !!p.checked, notes: p.notes || "" });
+  return out;
+}
 
 /**
  * @param {object} o
@@ -32,7 +95,7 @@ const describe = (p) => [p.description, p.notes].map((s) => (s || "").trim()).fi
  * @param {Array<{device: object, notes?: string, points: object[]}>} o.devices
  * @returns {string} the file, CRLF line endings
  */
-export function buildEde({ project, author, devices, date = new Date() }) {
+export function buildEde({ project, author, devices, date = new Date(), markUsed = false }) {
   const lines = [
     "#Engineering-Data-Exchange - B.I.G.-EU",
     `PROJECT_NAME;${cell(project) || "Loop Lab export"}`,
@@ -55,7 +118,7 @@ export function buildEde({ project, author, devices, date = new Date() }) {
     return k;
   };
 
-  for (const { device: dev, notes, points } of devices) {
+  for (const { device: dev, notes, points, facets = {} } of devices) {
     const devName = cell(dev.name) || `Device ${dev.instance}`;
     const devDesc = [dev.description, dev.location && `Location: ${dev.location}`, dev.ip && `IP ${dev.ip}`, notes]
       .map((s) => cell(s)).filter(Boolean).join(" | ");
@@ -65,8 +128,8 @@ export function buildEde({ project, author, devices, date = new Date() }) {
     for (const p of sorted) {
       lines.push([
         key(p.name, dev, p), dev.instance, cell(p.name), p.type, p.instance,
-        cell(describe(p)), "", "", "", p.settable ? "Y" : "N", "", "", "", "",
-        p.units != null ? p.units : "", "",
+        cell(describe(p, markUsed)), "", "", "", p.settable ? "Y" : "N", "", "", "", "",
+        facets[facetKey(p.type, p.instance, listProp(p))]?.units ?? (p.units != null ? p.units : ""), "",
       ].join(";"));
     }
   }
@@ -75,6 +138,7 @@ export function buildEde({ project, author, devices, date = new Date() }) {
 
 // A plain-text page of everything you wrote down, for the job folder.
 export function buildNotes(records, date = new Date()) {
+  const unitsOf = (r, p) => applyFacets((r.facets || {})[facetKey(p.type, p.instance, listProp(p))], p.unitsText).unitsText;
   const out = [];
   const projects = [...new Set(records.map((r) => r.project || "(no project)"))];
   for (const proj of projects) {
@@ -89,7 +153,7 @@ export function buildNotes(records, date = new Date()) {
         .sort((a, b) => a.type - b.type || a.instance - b.instance);
       if (pts.length) out.push("", "  Points:");
       for (const p of pts) {
-        out.push(`  ${p.checked ? "[x]" : "[ ]"} ${p.short || p.type}-${p.instance}  ${p.name}${p.unitsText ? ` (${p.unitsText})` : ""}`);
+        out.push(`  ${p.checked ? "[x]" : "[ ]"} ${p.short || p.type}-${p.instance}  ${p.name}${unitsOf(r, p) ? ` (${unitsOf(r, p)})` : ""}`);
         if (p.notes) out.push(...p.notes.split(/\r?\n/).map((l) => `        ${l}`));
       }
       out.push("", `  Last updated ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "—"}`, "", "");
@@ -133,8 +197,73 @@ export function saveRecords(all) {
 export function mergeRecords(current, incoming) {
   const out = { ...current };
   for (const [id, r] of Object.entries(incoming || {})) {
-    if (!r || !r.device) continue;
+    if (!r || (!r.device && !r.deleted)) continue;
     if (!out[id] || (r.updatedAt || 0) > (out[id].updatedAt || 0)) out[id] = r;
   }
   return out;
 }
+
+/* ---------- point list snapshots ----------
+   The full point list of each controller you keep a record for, so the
+   full EDE and re-ticking work later with no bridge and no controller.
+   A big PXC lists thousands of objects, more than browser localStorage
+   comfortably holds, so these go in IndexedDB. Without IndexedDB (old
+   browser, private window), everything still works except offline full
+   exports. */
+
+const DB_NAME = "looplab", STORE = "snapshots";
+let dbp = null;
+function db() {
+  if (!dbp) {
+    dbp = new Promise((resolve, reject) => {
+      if (!globalThis.indexedDB) { reject(new Error("no IndexedDB")); return; }
+      const r = indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    dbp.catch(() => { dbp = null; });
+  }
+  return dbp;
+}
+async function run(mode, fn) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(STORE, mode);
+    const req = fn(t.objectStore(STORE));
+    t.oncomplete = () => resolve(req ? req.result : undefined);
+    t.onerror = () => reject(t.error);
+  });
+}
+
+// Only what an EDE row and the point list need, plus the last value read.
+const slim = (p) => ({
+  type: p.type, instance: p.instance, short: p.short, name: p.name, description: p.description || "",
+  units: p.units ?? null, unitsText: p.unitsText || "", settable: !!p.settable, numeric: p.numeric !== false,
+  value: typeof p.value === "number" || typeof p.value === "boolean" ? p.value : null,
+});
+
+// When each saved list was taken, kept beside the records so sync can tell
+// what needs sending without opening every list.
+const TIMES = "looplab.snapAt";
+export const snapshotTimes = () => { try { return JSON.parse(localStorage.getItem(TIMES) || "{}") || {}; } catch { return {}; } };
+const setTime = (id, at) => {
+  const t = snapshotTimes();
+  if (at == null) delete t[id]; else t[id] = at;
+  try { localStorage.setItem(TIMES, JSON.stringify(t)); } catch { /* fine */ }
+};
+
+export const getSnapshot = (id) => run("readonly", (s) => s.get(id)).catch(() => null);
+export const storeSnapshot = async (snap) => {
+  try { await run("readwrite", (s) => s.put(snap, snap.id)); setTime(snap.id, snap.at); return true; } catch { return false; }
+};
+export const putSnapshot = (id, points) => storeSnapshot({ id, at: Date.now(), points: points.map(slim) });
+export const deleteSnapshot = async (id) => { await run("readwrite", (s) => s.delete(id)).catch(() => {}); setTime(id, null); };
+export const allSnapshots = () => run("readonly", (s) => s.getAll()).catch(() => []);
+export const restoreSnapshots = async (list) => {
+  for (const snap of list || []) {
+    if (!snap || !snap.id || !Array.isArray(snap.points)) continue;
+    const cur = await getSnapshot(snap.id);
+    if (!cur || (snap.at || 0) > (cur.at || 0)) await storeSnapshot(snap);
+  }
+};

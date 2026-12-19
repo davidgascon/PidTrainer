@@ -10,6 +10,9 @@ services:
     environment:
       # Change this without rebuilding. Leave empty to disable editing entirely.
       ADMIN_PIN: "${ADMIN_PIN:?set ADMIN_PIN in .env}"
+      # Sync key for the Live tab's job records. Long and random; anyone with
+      # it can read your saved jobs. Leave empty to keep records local only.
+      RECORDS_KEY: "${RECORDS_KEY:-}"
     volumes:
       # Named volume holds leaderboard.json. Without it, scores are lost
       # every time you redeploy.

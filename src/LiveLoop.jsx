@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import JobRecord from "./JobRecord.jsx";
-import { loadRecords, saveRecords, trimRecord, mergeRecords, recordId, pointKey, buildEde, buildNotes, download, safeName } from "./ede.js";
+import JobRecord, { FacetEditor } from "./JobRecord.jsx";
+import {
+  loadRecords, saveRecords, trimRecord, mergeRecords, recordId, pointKey, buildEde, buildNotes, download, safeName,
+  applyFacets, formatValue, facetKey, listProp, withFacet,
+  mergePoints, getSnapshot, putSnapshot, deleteSnapshot, allSnapshots, restoreSnapshots,
+} from "./ede.js";
+import { getKey, setKey, checkKey, sync, bestSnapshot } from "./cloud.js";
 
 /* ============================================================
    LIVE — tune a real controller through the Loop Lab Bridge
@@ -71,7 +76,6 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode, fine */ } },
 };
 
-const num = (v, d = 2) => (typeof v === "number" && Number.isFinite(v) ? (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(d)) : v == null ? "—" : String(v));
 const PROP_NAMES = { 108: "setpoint", 21: "controlled variable", 93: "proportional constant", 49: "integral constant", 26: "derivative constant" };
 const label = (pt) => (pt ? `${pt.short}-${pt.instance}${pt.property !== P.pv ? ` · ${PROP_NAMES[pt.property] || `property ${pt.property}`}` : ""}` : "");
 const same = (a, b) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(a));
@@ -223,8 +227,71 @@ export default function LiveLoop({ ui, version }) {
   const [devInfo, setDevInfo] = useState(null);
   const [author, setAuthorState] = useState(() => store.get("looplab.author") || "");
   const [viewing, setViewing] = useState(null);       // record id opened offline
+  const [viewPoints, setViewPoints] = useState(null); // its saved full point list
+  const openRecord = async (id) => {
+    setViewing(id); setViewPoints(null);
+    const snap = await bestSnapshot(id, remoteSnaps[id]);
+    setViewPoints(snap && Array.isArray(snap.points) ? snap.points : null);
+  };
   const [deleting, setDeleting] = useState(null);
   const setAuthor = (a) => { setAuthorState(a); store.set("looplab.author", a); };
+
+  /* ---------- sync with the server ---------- */
+  const [syncKey, setSyncKey] = useState(() => getKey());
+  const [keyDraft, setKeyDraft] = useState("");
+  const [syncing, setSyncing] = useState({ busy: false, at: null, error: null });
+  const [remoteSnaps, setRemoteSnaps] = useState({});
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
+  const syncTimer = useRef(null);
+  const syncBusy = useRef(false);
+
+  const doSync = useCallback(async () => {
+    if (!getKey() || syncBusy.current) return;
+    syncBusy.current = true;
+    setSyncing((x) => ({ ...x, busy: true }));
+    try {
+      const res = await sync(recordsRef.current);
+      // Edits made while the sync was running win over what it brought back.
+      setRecords((cur) => {
+        const out = { ...cur };
+        for (const [id, r] of Object.entries(res.records)) if (!cur[id] || (r.updatedAt || 0) >= (cur[id].updatedAt || 0)) out[id] = r;
+        saveRecords(out);
+        return out;
+      });
+      setRemoteSnaps(res.snapshots);
+      setSyncing({ busy: false, at: Date.now(), error: null });
+    } catch (e) {
+      setSyncing({ busy: false, at: null, error: e.message });
+    }
+    syncBusy.current = false;
+  }, []);
+  function scheduleSync() {
+    if (!getKey()) return;
+    clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(doSync, 2000);
+  }
+  useEffect(() => {
+    if (!syncKey) return;
+    doSync();
+    const t = setInterval(doSync, 120_000);
+    const onFocus = () => doSync();
+    window.addEventListener("focus", onFocus);
+    return () => { clearInterval(t); window.removeEventListener("focus", onFocus); clearTimeout(syncTimer.current); };
+  }, [syncKey, doSync]);
+
+  const connectSync = async () => {
+    const k = keyDraft.trim();
+    if (!k) return;
+    setSyncing({ busy: true, at: null, error: null });
+    try {
+      await checkKey(k);
+      setKey(k); setSyncKey(k); setKeyDraft("");
+    } catch (e) {
+      setSyncing({ busy: false, at: null, error: e.message });
+    }
+  };
+  const disconnectSync = () => { setKey(""); setSyncKey(""); setSyncing({ busy: false, at: null, error: null }); setRemoteSnaps({}); };
 
   const blankRecord = (device) => ({
     id: recordId(device), project: store.get("looplab.project") || "", notes: "", points: {}, device, createdAt: Date.now(),
@@ -233,7 +300,7 @@ export default function LiveLoop({ ui, version }) {
   // controller to look around doesn't leave a record behind.
   const updateRecord = useCallback((id, fn, device) => {
     setRecords((all) => {
-      const base = all[id] || blankRecord(device);
+      const base = all[id] && !all[id].deleted ? all[id] : blankRecord(device);
       const r = fn(base);
       const next = trimRecord({ ...r, device: device ? { ...r.device, ...device } : r.device, updatedAt: Date.now() });
       if (next.project) store.set("looplab.project", next.project);
@@ -241,11 +308,18 @@ export default function LiveLoop({ ui, version }) {
       saveRecords(out);
       return out;
     });
+    scheduleSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const liveDevice = dev ? { ...dev, ...(devInfo || {}), name: devInfo?.name || dev.name } : null;
   const liveId = dev ? recordId(dev) : null;
-  const liveRecord = dev ? (records[liveId] || blankRecord(liveDevice)) : null;
+  const liveRecord = dev ? (records[liveId] && !records[liveId].deleted ? records[liveId] : blankRecord(liveDevice)) : null;
+
+  // Facets (units label and decimals) for a mapped role, from the job record
+  const [facetRole, setFacetRole] = useState(null);
+  const roleKey = (role) => (map[role] ? facetKey(map[role].type, map[role].instance, map[role].property) : null);
+  const roleLook = (role) => applyFacets(liveRecord?.facets?.[roleKey(role)], map[role]?.units);
+  const fmtRole = (role, v) => formatValue(v, roleLook(role).decimals);
   const t0 = useRef(null);
 
   function resetLive() {
@@ -256,6 +330,14 @@ export default function LiveLoop({ ui, version }) {
 
   const mapped = roles.filter((r) => map[r.id]);
   const mapKey = JSON.stringify(mapped.map((r) => [r.id, map[r.id].type, map[r.id].instance, map[r.id].property]));
+
+  // Keep the controller's full point list with its record, so the full EDE
+  // and re-ticking still work later, away from the site.
+  const hasRecord = !!(liveId && records[liveId] && !records[liveId].deleted);
+  useEffect(() => {
+    if (dev && points && hasRecord) putSnapshot(liveId, points).then(scheduleSync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [points, hasRecord]);
 
   // Anything you map for tuning is a point you used: tick it in the record.
   useEffect(() => {
@@ -342,9 +424,9 @@ export default function LiveLoop({ ui, version }) {
       else setWritten((w) => ({ ...w, [role]: w[role] || { commandable: cmd, priority: cmd ? priority : null } }));
       const want = restore ? originals[role].value : value;
       if (typeof r.readBack === "number" && !(restore && written[role]?.commandable) && !same(r.readBack, want)) {
-        setNotice({ bad: true, text: `Wrote ${want} but the controller now reads ${num(r.readBack)}. Something with a higher priority, or the program, may be driving this point.` });
+        setNotice({ bad: true, text: `Wrote ${want} but the controller now reads ${fmtRole(role, r.readBack)}. Something with a higher priority, or the program, may be driving this point.` });
       } else {
-        setNotice({ bad: false, text: restore ? `${roles.find((x) => x.id === role).label} put back to ${num(r.readBack)}.` : `${roles.find((x) => x.id === role).label} is now ${num(r.readBack)}.` });
+        setNotice({ bad: false, text: restore ? `${roles.find((x) => x.id === role).label} put back to ${fmtRole(role, r.readBack)}.` : `${roles.find((x) => x.id === role).label} is now ${fmtRole(role, r.readBack)}.` });
       }
       setDrafts((d) => ({ ...d, [role]: "" }));
     } catch (e) {
@@ -370,46 +452,95 @@ export default function LiveLoop({ ui, version }) {
         const data = JSON.parse(String(fr.result));
         const incoming = data.records || data;
         setRecords((all) => { const out = mergeRecords(all, incoming); saveRecords(out); return out; });
+        restoreSnapshots(data.snapshots).then(scheduleSync);
         setNotice({ bad: false, text: `Restored ${Object.keys(incoming).length} record${Object.keys(incoming).length === 1 ? "" : "s"}.` });
       } catch { setErr("That file isn't a Loop Lab records backup."); }
     };
     fr.readAsText(file);
   };
   const ticked = (r) => Object.values(r.points || {}).filter((p) => p.checked);
-  const projectEde = (proj, list) => {
-    const text = buildEde({ project: proj, author, devices: list.map((r) => ({ device: r.device, notes: r.notes, points: ticked(r) })) });
-    download(`${safeName(proj)}_EDE.csv`, text);
+  // Used points come from the record; the full list from each controller's
+  // saved snapshot, with the used ones marked.
+  const projectEde = async (proj, list, full) => {
+    const devices = [];
+    for (const r of list) {
+      const snap = full ? await getSnapshot(r.id) : null;
+      devices.push({ device: r.device, notes: r.notes, facets: r.facets, points: full ? mergePoints(snap?.points || [], r) : ticked(r) });
+    }
+    download(`${safeName(proj)}_EDE_${full ? "full" : "used"}.csv`, buildEde({ project: proj, author, devices, markUsed: full }));
+  };
+  const backup = async () => {
+    const snapshots = (await allSnapshots()).filter((x) => x && records[x.id]);
+    download(`looplab-records-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: "Loop Lab", version: 2, records, snapshots }), "application/json");
   };
 
   // Plain function, not a component: defined inside LiveLoop, a component
   // would remount on every poll.
   function savedRecords() {
-    const list = Object.values(records).filter((r) => r && r.device).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    if (!list.length) return null;
+    const list = Object.values(records).filter((r) => r && r.device && !r.deleted).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     const projects = [...new Set(list.map((r) => r.project || ""))];
     return (
       <div style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div style={h2}>Saved job records</div>
           <div style={{ display: "flex", gap: 6 }}>
-            <button onClick={() => download(`looplab-records-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: "Loop Lab", records }, null, 2), "application/json")}
+            <button onClick={backup}
               style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Back up</button>
             <button onClick={() => fileRef.current && fileRef.current.click()} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Restore</button>
             <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: "none" }}
               onChange={(e) => { restore(e.target.files[0]); e.target.value = ""; }} />
           </div>
         </div>
-        <div style={{ ...small, marginTop: 2 }}>Kept in this browser only. Back up to move them to another computer.</div>
+        <div style={{ marginTop: 8, padding: "9px 11px", borderRadius: 4, background: syncKey && !syncing.error ? C.paper : C.chassis, border: `1px solid ${C.chassisDark}` }}>
+          {syncKey ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12.5, lineHeight: 1.45, flex: "1 1 200px", color: syncing.error ? C.fault : C.ink }}>
+                {syncing.error
+                  ? `Sync problem: ${syncing.error}`
+                  : syncing.busy ? "Syncing with the Loop Lab server…"
+                  : syncing.at ? `Saved to the Loop Lab server · synced ${new Date(syncing.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Open the Live tab anywhere with the same key to see these.`
+                  : "Connected to the Loop Lab server."}
+              </span>
+              <button disabled={syncing.busy} onClick={doSync} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Sync now</button>
+              <button onClick={disconnectSync} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Disconnect</button>
+            </div>
+          ) : (
+            <>
+              <div style={{ fontSize: 12.5, lineHeight: 1.45 }}>
+                Records are only in this browser. Enter the sync key to save them to the Loop Lab server and get them on any device.
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <input type="password" value={keyDraft} onChange={(e) => setKeyDraft(e.target.value)} placeholder="Sync key" aria-label="Sync key"
+                  autoComplete="current-password" onKeyDown={(e) => { if (e.key === "Enter") connectSync(); }}
+                  style={{ padding: "7px 9px", fontSize: 14, borderRadius: 4, border: `1px solid ${C.bezelLight}`, background: C.paper, color: C.ink, flex: 1, minWidth: 0 }} />
+                <button disabled={!keyDraft.trim() || syncing.busy} onClick={connectSync} style={{ ...btn(true), padding: "6px 14px", fontSize: 14 }}>
+                  {syncing.busy ? "Checking…" : "Connect"}
+                </button>
+              </div>
+              {syncing.error && <div style={{ fontSize: 12, color: C.fault, marginTop: 5 }}>{syncing.error}</div>}
+            </>
+          )}
+        </div>
+        {!list.length && (
+          <div style={{ ...small, marginTop: 10 }}>
+            No saved jobs yet. Open a controller above, give it a project name or tick some points, and it's saved.
+          </div>
+        )}
         {projects.map((proj) => {
           const rs = list.filter((r) => (r.project || "") === proj);
           const n = rs.reduce((a, r) => a + ticked(r).length, 0);
           return (
             <div key={proj || "_"} style={{ marginTop: 12, borderTop: `1px solid ${C.chassisDark}`, paddingTop: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <div style={{ fontFamily: FONT_D, fontSize: 18, fontWeight: 700 }}>{proj || "No project name"}</div>
+                <div style={{ fontFamily: FONT_D, fontSize: 18, fontWeight: 700 }}>
+                  {proj || "No project name"}<span style={{ fontFamily: "inherit", fontSize: 12, fontWeight: 400, color: C.label }}> · {rs.length} controller{rs.length === 1 ? "" : "s"}</span>
+                </div>
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button disabled={!n} onClick={() => projectEde(proj || "Loop Lab export", rs)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>
-                    Project EDE · {rs.length} device{rs.length === 1 ? "" : "s"}
+                  <button disabled={!n} onClick={() => projectEde(proj || "Loop Lab export", rs, false)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>
+                    EDE · used
+                  </button>
+                  <button onClick={() => projectEde(proj || "Loop Lab export", rs, true)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>
+                    EDE · full
                   </button>
                   <button onClick={() => download(`${safeName(proj || "loop-lab")}_notes.txt`, buildNotes(rs), "text/plain")} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Notes</button>
                 </div>
@@ -422,9 +553,9 @@ export default function LiveLoop({ ui, version }) {
                       {r.device.instance} · {r.device.ip} · {ticked(r).length} ticked · {r.updatedAt ? new Date(r.updatedAt).toLocaleDateString() : ""}
                     </div>
                   </div>
-                  <button onClick={() => setViewing(r.id)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Open</button>
+                  <button onClick={() => openRecord(r.id)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Open</button>
                   {deleting === r.id ? (
-                    <button onClick={() => { setRecords((all) => { const o = { ...all }; delete o[r.id]; saveRecords(o); return o; }); setDeleting(null); }}
+                    <button onClick={() => { setRecords((all) => { const o = { ...all, [r.id]: { id: r.id, deleted: true, updatedAt: Date.now() } }; saveRecords(o); return o; }); deleteSnapshot(r.id); setDeleting(null); scheduleSync(); }}
                       style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13, background: C.fault, color: "#fff" }}>Delete?</button>
                   ) : (
                     <button onClick={() => setDeleting(r.id)} aria-label="Delete record" style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>✕</button>
@@ -441,11 +572,12 @@ export default function LiveLoop({ ui, version }) {
   /* ---------- render ---------- */
   const bound = status?.bound;
   const ifaces = status?.interfaces || [];
-  const unit = map.cv?.units || map.sp?.units || "";
+  const cvLook = map.cv ? roleLook("cv") : map.sp ? roleLook("sp") : { unitsText: "", decimals: null };
+  const unit = cvLook.unitsText;
   const spNow = vals.sp?.value;
   const band = /°F/.test(unit) ? 0.5 : /°C/.test(unit) ? 0.3 : unit === "%" ? 2 : Math.max(0.05, Math.abs(spNow || 1) * 0.02);
   const pseudo = {
-    io: { pv: map.cv?.name || "measured", out: map.out?.name || "output", unit, dec: 1, color: C.valve },
+    io: { pv: map.cv?.name || "measured", out: map.out?.name || "output", unit, dec: cvLook.decimals ?? 1, color: C.valve },
     sp: { band },
   };
 
@@ -632,13 +764,25 @@ export default function LiveLoop({ ui, version }) {
                       </button>
                       <div style={{ textAlign: "right", flexShrink: 0 }}>
                         <div style={{ fontFamily: FONT_D, fontSize: 23, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                          {pt ? (v?.error ? "err" : num(v?.value)) : ""}
-                          {pt && <span style={{ fontSize: 11, fontWeight: 500, color: C.label, marginLeft: 3 }}>{pt.units}</span>}
+                          {pt ? (v?.error ? "err" : v ? fmtRole(r.id, v.value) : "—") : ""}
+                          {pt && <span style={{ fontSize: 11, fontWeight: 500, color: C.label, marginLeft: 3 }}>{roleLook(r.id).unitsText}</span>}
                         </div>
                         {v?.error && <div style={{ fontSize: 11, color: C.fault, maxWidth: 140 }}>{v.error}</div>}
-                        {o && written[r.id] && <div style={{ fontSize: 11, color: C.amber }}>was {num(o.value)}</div>}
+                        {o && written[r.id] && <div style={{ fontSize: 11, color: C.amber }}>was {fmtRole(r.id, o.value)}</div>}
+                        {pt && (
+                          <button onClick={() => setFacetRole(facetRole === r.id ? null : r.id)} aria-label={`Facets for ${r.label}`}
+                            style={{ background: "none", border: "none", padding: 0, color: C.chw, fontSize: 11.5, cursor: "pointer" }}>
+                            Facets
+                          </button>
+                        )}
                       </div>
                     </div>
+                    {pt && facetRole === r.id && (
+                      <FacetEditor ui={ui} facet={liveRecord?.facets?.[roleKey(r.id)]} reported={pt.units}
+                        sample={typeof v?.value === "number" ? v.value : 12.3456}
+                        onChange={(f) => updateRecord(liveId, (rec) => withFacet(rec, roleKey(r.id), f), liveDevice)}
+                        onDone={() => setFacetRole(null)} />
+                    )}
                     {r.write && pt && writes && (
                       <div style={{ display: "flex", gap: 6, marginTop: 7, alignItems: "center" }}>
                         <input value={drafts[r.id] ?? ""} onChange={(e) => setDrafts((d) => ({ ...d, [r.id]: e.target.value }))}
@@ -696,7 +840,7 @@ export default function LiveLoop({ ui, version }) {
           <div style={{ ...small, marginBottom: 8 }}>
             Saved in this browser as you type. Points you map above are ticked for you.
           </div>
-          <JobRecord ui={ui} record={liveRecord} livePoints={points} author={author} setAuthor={setAuthor}
+          <JobRecord ui={ui} record={liveRecord} points={points} live author={author} setAuthor={setAuthor}
             update={(fn) => updateRecord(liveId, fn, liveDevice)} />
         </div>
       )}
@@ -707,14 +851,14 @@ export default function LiveLoop({ ui, version }) {
         Loop Lab · live mode · v{version}
       </div>
 
-      {viewing && records[viewing] && (
+      {viewing && records[viewing] && !records[viewing].deleted && (
         <Modal onClose={() => setViewing(null)} wide>
           <div style={{ background: C.bezel, color: C.paper, padding: "14px 16px" }}>
             <div style={{ fontFamily: FONT_D, fontSize: 12.5, letterSpacing: 1.4, opacity: 0.85, fontWeight: 600, color: C.gridBold }}>JOB RECORD</div>
             <div style={{ fontFamily: FONT_D, fontSize: 25, fontWeight: 700, lineHeight: 1.1 }}>{records[viewing].device.name || `Device ${records[viewing].device.instance}`}</div>
           </div>
           <div style={{ padding: 14 }}>
-            <JobRecord ui={ui} record={records[viewing]} livePoints={null} author={author} setAuthor={setAuthor}
+            <JobRecord key={`${viewing}:${!!viewPoints}`} ui={ui} record={records[viewing]} points={viewPoints} live={false} author={author} setAuthor={setAuthor}
               update={(fn) => updateRecord(viewing, fn)} />
             <button onClick={() => setViewing(null)} style={{ ...btn(false), width: "100%", marginTop: 10 }}>Close</button>
           </div>
@@ -736,7 +880,7 @@ export default function LiveLoop({ ui, version }) {
                   <button onClick={() => choose(picking, p)}
                     style={{ flex: 1, textAlign: "left", padding: "7px 9px", borderRadius: 4, border: `1px solid ${C.chassisDark}`, background: C.paper, cursor: "pointer", color: C.ink, minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>{p.name}</div>
-                    <div style={{ fontSize: 11.5, color: C.label }}>{p.short}-{p.instance} · {num(p.value)} {p.unitsText}</div>
+                    <div style={{ fontSize: 11.5, color: C.label }}>{p.short}-{p.instance} · {(() => { const lk = applyFacets(liveRecord?.facets?.[facetKey(p.type, p.instance, listProp(p))], p.unitsText); return `${formatValue(p.value, lk.decimals)} ${lk.unitsText}`; })()}</div>
                   </button>
                   {p.type === 12 && (
                     <button onClick={() => fillFromLoop(p)} style={{ ...btn(true), padding: "6px 9px", fontSize: 13 }}>Use whole loop</button>
@@ -767,7 +911,7 @@ export default function LiveLoop({ ui, version }) {
               <div>
                 {Object.keys(written).map((role) => {
                   const r = roles.find((x) => x.id === role);
-                  return <div key={role}>{r?.label}: {written[role].commandable ? `release priority ${written[role].priority}` : `write ${num(originals[role]?.value)}`}</div>;
+                  return <div key={role}>{r?.label}: {written[role].commandable ? `release priority ${written[role].priority}` : `write ${fmtRole(role, originals[role]?.value)}`}</div>;
                 })}
               </div>
             ) : (() => {
@@ -776,7 +920,7 @@ export default function LiveLoop({ ui, version }) {
                 <>
                   <div><strong>{r.label}</strong> · {pt.name} ({label(pt)}) on device {dev.instance}</div>
                   <div style={{ fontFamily: FONT_D, fontSize: 24, fontWeight: 700, margin: "8px 0" }}>
-                    {num(vals[confirm.role]?.value)} → {confirm.restore ? (w.commandable ? "released" : num(originals[confirm.role]?.value)) : confirm.value} {pt.units}
+                    {fmtRole(confirm.role, vals[confirm.role]?.value)} → {confirm.restore ? (w.commandable ? "released" : fmtRole(confirm.role, originals[confirm.role]?.value)) : confirm.value} {roleLook(confirm.role).unitsText}
                   </div>
                   <div style={{ color: C.label, fontSize: 12.5 }}>
                     {confirm.restore

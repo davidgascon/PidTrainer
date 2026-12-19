@@ -19,7 +19,16 @@ tuning points (gain and Tn for Siemens), watch the loop trend live and,
 with writes switched on, change the tuning with an undo. Each controller also
 gets a job record: project name, notes, and a ticked list of the points you
 used, each with its own note, exportable as an EDE file (BIG-EU layout 2.3)
-for just those points, or for every point on the controller. A browser can't send
+for just those points, or for every point on the controller.
+Facets set the units label and decimal places per value, Niagara-style. They
+relabel, they don't convert, and they carry into the EDE unit code.
+
+Job records sync to the server, so they're on every device you use. Set
+`RECORDS_KEY` on the server to a long random string (`openssl rand -base64 24`),
+then enter the same key once in the Live tab's "Saved job records" card on each
+device. Anyone with the key can read the saved jobs. With `RECORDS_KEY` unset,
+records stay in each browser. Records live in `/data/records` next to the
+leaderboard, so they're kept by the same volume. A browser can't send
 BACnet itself, so the tab drives a small helper, **Loop Lab Bridge**, that runs on
 the laptop. See [`bacnet-bridge/README.md`](bacnet-bridge/README.md).
 

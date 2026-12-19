@@ -9,6 +9,7 @@ services:
       - "8080:3000"
     environment:
       ADMIN_PIN: "${ADMIN_PIN:-22136969}"
+      RECORDS_KEY: "${RECORDS_KEY:-}"
     volumes:
       - looplab-data:/data
     healthcheck:

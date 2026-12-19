@@ -10,6 +10,7 @@
  *   PORT        default 3000
  *   DATA_DIR    default /data
  *   ADMIN_PIN   required to edit or delete a score
+ *   RECORDS_KEY sync key for the Live tab's job records; unset turns sync off
  */
 
 import express from "express";
@@ -18,12 +19,14 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { mountRecords } from "./records.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || "/data";
 const DATA_FILE = path.join(DATA_DIR, "leaderboard.json");
 const ADMIN_PIN = String(process.env.ADMIN_PIN || "");
+const RECORDS_KEY = String(process.env.RECORDS_KEY || "");
 const DIST = path.join(__dirname, "..", "dist");
 
 // Challenge ids the API will accept. Anything else is rejected, so a typo in
@@ -123,7 +126,10 @@ setInterval(() => {
 
 const app = express();
 app.set("trust proxy", 1);        // sits behind nginx proxy manager
-app.use(express.json({ limit: "8kb" }));
+// Small bodies everywhere except job records, which carry point lists and
+// get their own, larger limit.
+const smallJson = express.json({ limit: "8kb" });
+app.use((req, res, next) => (req.path.startsWith("/api/records") ? next() : smallJson(req, res, next)));
 
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -271,6 +277,10 @@ app.delete("/api/score/:id", throttle("admin", 60, 60_000), requirePin, async (r
   res.json({ ok: true, scores: ranked(row.challenge) });
 });
 
+/* ---------------- job records ---------------- */
+
+mountRecords(app, { express, dataDir: DATA_DIR, key: RECORDS_KEY, throttle });
+
 /* ---------------- static frontend ---------------- */
 
 if (fs.existsSync(DIST)) {
@@ -289,6 +299,9 @@ app.use((req, res) => res.status(404).json({ error: "not found" }));
 
 loadSync();
 
+if (!RECORDS_KEY) {
+  console.warn("RECORDS_KEY is not set — job record sync is off.");
+}
 if (!ADMIN_PIN) {
   console.warn("ADMIN_PIN is not set — leaderboard editing and deletion are disabled.");
 }
