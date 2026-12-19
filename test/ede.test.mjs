@@ -3,7 +3,7 @@
  *
  *   node test/ede.test.mjs
  */
-import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId, formatValue, applyFacets, withFacet, mergePoints } from "../src/ede.js";
+import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId, formatValue, applyFacets, withFacet, mergePoints, recordName, buildEdeFiles, stateText } from "../src/ede.js";
 
 const out = [];
 const check = (n, ok, extra) => out.push(`${ok ? "pass" : "FAIL"}  ${n}${extra ? `  (${extra})` : ""}`);
@@ -60,6 +60,26 @@ const full = buildEde({ project: "P", author: "", markUsed: true, devices: [{ de
 check("full export flags used points", full.length === 4 && full.filter((r) => r[5].startsWith("[USED]")).length === 2 && full.find((r) => r[2] === "Kp")[5] === "[USED] | raised" && full.find((r) => r[2] === "DA-T")[5] === "");
 const usedOnly = buildEde({ project: "P", author: "", devices: [{ device: dev, points: merged2.filter((p) => p.checked) }] });
 check("used-only export has no marker", !usedOnly.includes("[USED]"));
+
+const named = buildEde({ project: "P", author: "", devices: [{ device: { instance: 104011, name: "AC Drive 104011" }, label: "ABB Drive", points: [] }] })
+  .split("\r\n").filter(Boolean)[8].split(";");
+check("a renamed controller keeps its BACnet object name", named[0] === "ABB Drive" && named[2] === "AC Drive 104011" && named[5].startsWith("ABB Drive"), named.join(";"));
+check("record name prefers your label", recordName({ label: "ABB Drive", device: { name: "AC Drive", instance: 1 } }) === "ABB Drive" && recordName({ label: " ", device: { name: "AC Drive", instance: 1 } }) === "AC Drive");
+
+const bin = buildEdeFiles({ project: "P", author: "", devices: [{ device: dev, points: [
+  { type: 3, instance: 1, name: "SF-S", settable: false },
+  { type: 4, instance: 1, name: "SF-C", settable: true },
+  { type: 3, instance: 2, name: "EF-S", settable: false },
+  { type: 0, instance: 1, name: "DA-T", units: 64 },
+], facets: { "3:1:85": { states: ["Off", "Running"] }, "4:1:85": { states: ["Stop", "Start"] }, "3:2:85": { states: ["Off", "Running"] }, "0:1:85": { units: 62 } } }] });
+const brow = bin.ede.split("\r\n").filter(Boolean).slice(9).map((l) => l.split(";"));
+const byName = (n) => brow.find((r) => r[2] === n);
+check("binary points point at shared state texts", byName("SF-S")[13] === "1" && byName("EF-S")[13] === "1" && byName("SF-C")[13] === "2" && byName("DA-T")[13] === "" && byName("SF-S")[14] === "");
+const srows = bin.states.split("\r\n").filter((l) => l && !l.startsWith("#") && !l.startsWith("PROJECT"));
+check("state text file lists each pair once", srows.length === 2 && srows[0] === "1;Off;Running" && srows[1] === "2;Stop;Start", srows.join(" | "));
+check("no state texts, no state file", buildEdeFiles({ project: "P", author: "", devices: [{ device: dev, points: [pts[1]] }] }).states === null);
+check("state text display", stateText(1, { states: ["Off", "Running"] }) === "Running" && stateText(0, { states: ["Off", "Running"] }) === "Off" && stateText(1, null) === null && stateText(55.2, { states: ["a", "b"] }) === null);
+check("a cleared state text facet is removed", !("k" in withFacet({ facets: { k: { states: ["a", "b"] } } }, "k", { units: null, text: null, decimals: null, states: ["", ""] }).facets));
 
 const rec = {
   id: recordId(dev), project: "Salmon Creek", notes: "Retuned", device: dev, updatedAt: 5,

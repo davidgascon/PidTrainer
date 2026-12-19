@@ -1,14 +1,15 @@
 import React, { useState } from "react";
 import {
-  buildEde, buildNotes, download, safeName, pointKey,
+  buildEdeFiles, buildNotes, isBinary, stateText, STATE_PRESETS, download, safeName, pointKey,
   UNIT_OPTIONS, applyFacets, formatValue, withFacet, facetKey, listProp, mergePoints,
 } from "./ede.js";
 
 /* Units and decimals for one value. Relabels only: picking °C for a point
    the controller reports in °F changes the label, not the number. */
-export function FacetEditor({ ui, facet, reported, sample, onChange, onDone }) {
+export function FacetEditor({ ui, facet, reported, sample, onChange, onDone, binary }) {
   const { C, FONT_D, btn, btnSm } = ui;
   const f = facet || {};
+  if (binary) return <StateEditor ui={ui} facet={facet} sample={sample} onChange={onChange} onDone={onDone} />;
   const custom = f.text != null;
   const sel = custom ? "custom" : f.units != null ? String(f.units) : "";
   const shown = applyFacets(facet, reported);
@@ -61,6 +62,44 @@ export function FacetEditor({ ui, facet, reported, sample, onChange, onDone }) {
   );
 }
 
+/* What a binary point's 0 and 1 are called. */
+function StateEditor({ ui, facet, sample, onChange, onDone }) {
+  const { C, FONT_D, btn, btnSm } = ui;
+  const st = (facet && facet.states) || ["", ""];
+  const input = { padding: "6px 8px", fontSize: 13.5, borderRadius: 4, border: `1px solid ${C.bezelLight}`, background: C.paper, color: C.ink, minWidth: 0, fontFamily: "inherit" };
+  const set = (states) => onChange({ units: null, text: null, decimals: null, states });
+  const preset = STATE_PRESETS.findIndex(([a, b]) => a === st[0] && b === st[1]);
+  const now = typeof sample === "number" || typeof sample === "boolean" ? sample : 1;
+  return (
+    <div style={{ padding: "8px 10px", background: C.chassis, border: `1px solid ${C.chassisDark}`, borderRadius: 4, marginTop: 6 }}>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ fontSize: 12, color: C.label, width: 72 }}>State text</span>
+        <select value={preset >= 0 ? String(preset) : st[0] || st[1] ? "custom" : ""} aria-label="State text preset" style={{ ...input, flex: "1 1 170px" }}
+          onChange={(e) => { const v = e.target.value; if (v === "") onChange(null); else if (v !== "custom") set([...STATE_PRESETS[Number(v)]]); }}>
+          <option value="">As the controller reports (0 / 1)</option>
+          {STATE_PRESETS.map(([a, b], i) => <option key={a + b} value={i}>{a} / {b}</option>)}
+          <option value="custom">Your own…</option>
+        </select>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr auto 1fr", gap: 6, alignItems: "center", marginTop: 7 }}>
+        <span style={{ fontSize: 12, color: C.label }}>0 =</span>
+        <input value={st[0]} onChange={(e) => set([e.target.value, st[1]])} placeholder="e.g. Off" aria-label="Text for 0" style={input} />
+        <span style={{ fontSize: 12, color: C.label }}>1 =</span>
+        <input value={st[1]} onChange={(e) => set([st[0], e.target.value])} placeholder="e.g. Running" aria-label="Text for 1" style={input} />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 }}>
+        <span style={{ fontSize: 12, color: C.label }}>
+          Now reads <span style={{ fontFamily: FONT_D, fontSize: 16, fontWeight: 600, color: C.ink }}>{stateText(now, facet) ?? String(Number(now))}</span>
+        </span>
+        <span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+          {facet && <button onClick={() => onChange(null)} style={{ ...btnSm, width: "auto", padding: "0 9px", fontSize: 13 }}>Reset</button>}
+          <button onClick={onDone} style={{ ...btn(true), padding: "6px 12px", fontSize: 14 }}>Done</button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /* ============================================================
    JOB RECORD — project, notes and a ticked point list for one
    controller, with EDE export. Works live (full point list from the
@@ -82,7 +121,9 @@ const PAGE = 150;
 export default function JobRecord({ ui, record, update, points, live, author, setAuthor }) {
   const { C, FONT_D, btn, btnSm } = ui;
   const [filter, setFilter] = useState("");
-  const [onlyChecked, setOnlyChecked] = useState(!live);
+  // A saved record opens on its ticked points, unless none are ticked yet:
+  // then the whole list, ready to pick from.
+  const [onlyChecked, setOnlyChecked] = useState(() => !live && Object.values(record.points || {}).some((p) => p.checked));
   const [limit, setLimit] = useState(PAGE);
   const [faceting, setFaceting] = useState(null);     // point key with the facet editor open
   const input = { padding: "7px 9px", fontSize: 14, borderRadius: 4, border: `1px solid ${C.bezelLight}`, background: C.paper, color: C.ink, minWidth: 0, fontFamily: "inherit" };
@@ -109,8 +150,10 @@ export default function JobRecord({ ui, record, update, points, live, author, se
   });
 
   const exportEde = (list, full) => {
-    const text = buildEde({ project: record.project, author, markUsed: full, devices: [{ device: record.device, notes: record.notes, points: list, facets: record.facets }] });
-    download(`${safeName(record.project)}_${safeName(record.device.name || `dev${record.device.instance}`)}_EDE_${full ? "full" : "used"}.csv`, text);
+    const { ede, states } = buildEdeFiles({ project: record.project, author, markUsed: full, devices: [{ device: record.device, label: record.label, notes: record.notes, points: list, facets: record.facets }] });
+    const base = `${safeName(record.project)}_${safeName(record.label || record.device.name || `dev${record.device.instance}`)}_EDE_${full ? "full" : "used"}`;
+    download(`${base}.csv`, ede);
+    if (states) setTimeout(() => download(`${base}_StateTexts.csv`, states), 400);
   };
 
   const d = record.device;
@@ -121,12 +164,17 @@ export default function JobRecord({ ui, record, update, points, live, author, se
           <input value={record.project || ""} onChange={(e) => update((r) => ({ ...r, project: e.target.value }))}
             placeholder="e.g. Legacy Salmon Creek AHU-3" style={{ ...input, width: "100%", display: "block", marginTop: 2 }} />
         </label>
+        <label style={small}>Name for this controller
+          <input value={record.label || ""} onChange={(e) => update((r) => ({ ...r, label: e.target.value }))}
+            placeholder={record.device.name || `Device ${record.device.instance}`} aria-label="Name for this controller"
+            style={{ ...input, width: "100%", display: "block", marginTop: 2 }} />
+        </label>
         <label style={small}>Your name, for the export
           <input value={author} onChange={(e) => setAuthor(e.target.value)} style={{ ...input, width: "100%", display: "block", marginTop: 2 }} />
         </label>
       </div>
       <div style={{ ...small, marginTop: 8 }}>
-        Device {d.instance} · {d.ip}{d.network != null ? ` · net ${d.network} mac ${d.mac}` : ""}
+        {record.label && d.name ? `BACnet name ${d.name} · ` : ""}Device {d.instance} · {d.ip}{d.network != null ? ` · net ${d.network} mac ${d.mac}` : ""}
         {[d.vendor, d.model, d.location && `location ${d.location}`, d.firmware && `fw ${d.firmware}`].filter(Boolean).map((x) => ` · ${x}`).join("")}
       </div>
       <label style={{ ...small, display: "block", marginTop: 8 }}>Notes on this controller
@@ -168,18 +216,20 @@ export default function JobRecord({ ui, record, update, points, live, author, se
               <div style={{ display: "flex", gap: 8, alignItems: "baseline", justifyContent: "space-between" }}>
                 <span style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>{p.name}</span>
                 <span style={{ fontFamily: FONT_D, fontSize: 15, fontWeight: 600, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                  {p.value === undefined ? "" : formatValue(p.value, look.decimals)}<span style={{ fontSize: 11, color: C.label, marginLeft: 2 }}>{look.unitsText}</span>
+                  {p.value === undefined ? "" : stateText(p.value, facet) ?? formatValue(p.value, look.decimals)}<span style={{ fontSize: 11, color: C.label, marginLeft: 2 }}>{look.unitsText}</span>
                 </span>
               </div>
               <div style={{ fontSize: 11.5, color: C.label, display: "flex", gap: 8, justifyContent: "space-between" }}>
                 <span>{p.short}-{p.instance}{p.description ? ` · ${p.description}` : ""}</span>
                 <button onClick={() => setFaceting(faceting === fk ? null : fk)} aria-label={`Facets for ${p.name}`}
                   style={{ background: "none", border: "none", padding: 0, color: facet ? C.ink : C.chw, fontSize: 11.5, cursor: "pointer", whiteSpace: "nowrap", fontWeight: facet ? 600 : 400 }}>
-                  {facet ? `${look.unitsText || "no units"} · ${look.decimals ?? "auto"} dp` : "Facets"}
+                  {!facet ? (isBinary(p) ? "State text" : "Facets")
+                    : facet.states ? `${facet.states[0] || "0"} / ${facet.states[1] || "1"}`
+                    : `${look.unitsText || "no units"} · ${look.decimals ?? "auto"} dp`}
                 </button>
               </div>
               {faceting === fk && (
-                <FacetEditor ui={ui} facet={facet} reported={p.unitsText} sample={typeof p.value === "number" ? p.value : 12.3456}
+                <FacetEditor ui={ui} facet={facet} reported={p.unitsText} binary={isBinary(p)} sample={typeof p.value === "number" ? p.value : 12.3456}
                   onChange={(f) => update((r) => withFacet(r, fk, f))} onDone={() => setFaceting(null)} />
               )}
               {(p.checked || p.notes) && (
@@ -205,7 +255,7 @@ export default function JobRecord({ ui, record, update, points, live, author, se
             Full EDE · all {rows.length}, used marked
           </button>
         )}
-        <button onClick={() => download(`${safeName(record.project)}_${safeName(d.name || `dev${d.instance}`)}_notes.txt`, buildNotes([record]), "text/plain")}
+        <button onClick={() => download(`${safeName(record.project)}_${safeName(record.label || d.name || `dev${d.instance}`)}_notes.txt`, buildNotes([record]), "text/plain")}
           style={{ ...btn(false), flex: "1 1 110px" }}>Notes .txt</button>
       </div>
     </div>

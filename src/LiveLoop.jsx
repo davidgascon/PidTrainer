@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import JobRecord, { FacetEditor } from "./JobRecord.jsx";
 import {
-  loadRecords, saveRecords, trimRecord, mergeRecords, recordId, pointKey, buildEde, buildNotes, download, safeName,
+  recordName,
+  loadRecords, saveRecords, trimRecord, mergeRecords, recordId, pointKey, buildEdeFiles, buildNotes, download, safeName,
   applyFacets, formatValue, facetKey, listProp, withFacet,
   mergePoints, getSnapshot, putSnapshot, deleteSnapshot, allSnapshots, restoreSnapshots,
 } from "./ede.js";
@@ -465,9 +466,11 @@ export default function LiveLoop({ ui, version }) {
     const devices = [];
     for (const r of list) {
       const snap = full ? await getSnapshot(r.id) : null;
-      devices.push({ device: r.device, notes: r.notes, facets: r.facets, points: full ? mergePoints(snap?.points || [], r) : ticked(r) });
+      devices.push({ device: r.device, label: r.label, notes: r.notes, facets: r.facets, points: full ? mergePoints(snap?.points || [], r) : ticked(r) });
     }
-    download(`${safeName(proj)}_EDE_${full ? "full" : "used"}.csv`, buildEde({ project: proj, author, devices, markUsed: full }));
+    const { ede, states } = buildEdeFiles({ project: proj, author, devices, markUsed: full });
+    download(`${safeName(proj)}_EDE_${full ? "full" : "used"}.csv`, ede);
+    if (states) setTimeout(() => download(`${safeName(proj)}_EDE_${full ? "full" : "used"}_StateTexts.csv`, states), 400);
   };
   const backup = async () => {
     const snapshots = (await allSnapshots()).filter((x) => x && records[x.id]);
@@ -548,7 +551,9 @@ export default function LiveLoop({ ui, version }) {
               {rs.map((r) => (
                 <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "7px 9px", background: C.paper, borderRadius: 4, border: `1px solid ${C.chassisDark}` }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>{r.device.name || `Device ${r.device.instance}`}</div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>
+                      {recordName(r)}{r.label && r.device.name && r.label.trim() !== r.device.name ? <span style={{ fontWeight: 400, color: C.label }}> · {r.device.name}</span> : null}
+                    </div>
                     <div style={{ fontSize: 11.5, color: C.label }}>
                       {r.device.instance} · {r.device.ip} · {ticked(r).length} ticked · {r.updatedAt ? new Date(r.updatedAt).toLocaleDateString() : ""}
                     </div>
@@ -590,7 +595,7 @@ export default function LiveLoop({ ui, version }) {
       <div style={{ background: C.bezel, borderRadius: 5, padding: "12px 14px" }}>
         <div style={{ fontFamily: FONT_D, fontSize: 12.5, color: C.gridBold, letterSpacing: 1.6, fontWeight: 600 }}>LIVE · BACNET/IP</div>
         <div style={{ fontFamily: FONT_D, fontSize: 25, fontWeight: 700, color: C.paper, lineHeight: 1.05, marginTop: 2 }}>
-          {dev ? (dev.name || `Device ${dev.instance}`) : "Tune a real controller"}
+          {dev ? ((liveRecord?.label || "").trim() || dev.name || `Device ${dev.instance}`) : "Tune a real controller"}
         </div>
         <div style={{ color: C.chassis, fontSize: 12.5, lineHeight: 1.5, marginTop: 4 }}>
           {dev
@@ -855,7 +860,7 @@ export default function LiveLoop({ ui, version }) {
         <Modal onClose={() => setViewing(null)} wide>
           <div style={{ background: C.bezel, color: C.paper, padding: "14px 16px" }}>
             <div style={{ fontFamily: FONT_D, fontSize: 12.5, letterSpacing: 1.4, opacity: 0.85, fontWeight: 600, color: C.gridBold }}>JOB RECORD</div>
-            <div style={{ fontFamily: FONT_D, fontSize: 25, fontWeight: 700, lineHeight: 1.1 }}>{records[viewing].device.name || `Device ${records[viewing].device.instance}`}</div>
+            <div style={{ fontFamily: FONT_D, fontSize: 25, fontWeight: 700, lineHeight: 1.1 }}>{recordName(records[viewing])}</div>
           </div>
           <div style={{ padding: 14 }}>
             <JobRecord key={`${viewing}:${!!viewPoints}`} ui={ui} record={records[viewing]} points={viewPoints} live={false} author={author} setAuthor={setAuthor}

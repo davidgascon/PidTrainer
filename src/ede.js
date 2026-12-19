@@ -54,9 +54,28 @@ export function applyFacets(f, unitsText) {
 // Set or clear one facet on a record. An all-default facet is removed.
 export function withFacet(r, key, f) {
   const facets = { ...(r.facets || {}) };
-  if (!f || (f.units == null && f.text == null && f.decimals == null)) delete facets[key];
+  if (!f || (f.units == null && f.text == null && f.decimals == null && !hasStates(f))) delete facets[key];
   else facets[key] = f;
   return { ...r, facets };
+}
+
+/* Binary points: what to call 0 and 1. A state-text facet, saved like units
+   and decimals, and exported as an EDE state-text file. */
+export const BINARY_TYPES = new Set([3, 4, 5]);
+export const isBinary = (p) => BINARY_TYPES.has(p.type);
+export const STATE_PRESETS = [
+  ["Off", "On"], ["False", "True"], ["Stopped", "Running"], ["Closed", "Open"],
+  ["Normal", "Alarm"], ["Inactive", "Active"], ["Unoccupied", "Occupied"], ["Disabled", "Enabled"],
+  ["No", "Yes"], ["Auto", "Hand"],
+];
+const hasStates = (f) => !!(f && Array.isArray(f.states) && (f.states[0] || f.states[1]));
+// A binary value as its state text, or null if there's no state text.
+export function stateText(v, f) {
+  if (!hasStates(f)) return null;
+  const on = v === true || v === 1 || v === "1";
+  const off = v === false || v === 0 || v === "0";
+  if (!on && !off) return null;
+  return (on ? f.states[1] : f.states[0]) || String(on ? 1 : 0);
 }
 
 export function formatValue(v, decimals) {
@@ -67,6 +86,8 @@ export function formatValue(v, decimals) {
   return Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
 }
 export const recordId = (dev) => `${dev.instance}:${dev.name || ""}`;
+// What to call a saved controller: your name for it, else its own.
+export const recordName = (r) => (r.label && r.label.trim()) || r.device?.name || `Device ${r.device?.instance}`;
 
 // The point's own BACnet description and your note, both kept. In a full
 // export the points you used are flagged at the front, where they're easy
@@ -95,7 +116,21 @@ export function mergePoints(all, record) {
  * @param {Array<{device: object, notes?: string, points: object[]}>} o.devices
  * @returns {string} the file, CRLF line endings
  */
-export function buildEde({ project, author, devices, date = new Date(), markUsed = false }) {
+export function buildEde(o) { return buildEdeFiles(o).ede; }
+
+/**
+ * The EDE point list plus, if any binary point has state text, the
+ * companion state-text file it refers to by number.
+ * @returns {{ ede: string, states: string | null }}
+ */
+export function buildEdeFiles({ project, author, devices, date = new Date(), markUsed = false }) {
+  const stateRefs = new Map();      // "off\u0000on" -> reference number
+  const stateRef = (f) => {
+    if (!hasStates(f)) return "";
+    const k = `${cell(f.states[0])}\u0000${cell(f.states[1])}`;
+    if (!stateRefs.has(k)) stateRefs.set(k, stateRefs.size + 1);
+    return stateRefs.get(k);
+  };
   const lines = [
     "#Engineering-Data-Exchange - B.I.G.-EU",
     `PROJECT_NAME;${cell(project) || "Loop Lab export"}`,
@@ -118,22 +153,37 @@ export function buildEde({ project, author, devices, date = new Date(), markUsed
     return k;
   };
 
-  for (const { device: dev, notes, points, facets = {} } of devices) {
+  for (const { device: dev, label, notes, points, facets = {} } of devices) {
+    // The object name has to stay what the controller calls itself, or an
+    // import won't match it. Your name for it goes in the keyname and the
+    // description instead.
     const devName = cell(dev.name) || `Device ${dev.instance}`;
-    const devDesc = [dev.description, dev.location && `Location: ${dev.location}`, dev.ip && `IP ${dev.ip}`, notes]
+    const nick = cell(label);
+    const devDesc = [nick && nick !== devName ? nick : "", dev.description, dev.location && `Location: ${dev.location}`, dev.ip && `IP ${dev.ip}`, notes]
       .map((s) => cell(s)).filter(Boolean).join(" | ");
-    lines.push([key(devName, dev, { type: 8, instance: dev.instance }), dev.instance, devName, 8, dev.instance,
+    lines.push([key(nick || devName, dev, { type: 8, instance: dev.instance }), dev.instance, devName, 8, dev.instance,
       devDesc, "", "", "", "", "", "", "", "", "", ""].join(";"));
     const sorted = [...points].sort((a, b) => a.type - b.type || a.instance - b.instance);
     for (const p of sorted) {
+      const f = facets[facetKey(p.type, p.instance, listProp(p))];
       lines.push([
         key(p.name, dev, p), dev.instance, cell(p.name), p.type, p.instance,
-        cell(describe(p, markUsed)), "", "", "", p.settable ? "Y" : "N", "", "", "", "",
-        facets[facetKey(p.type, p.instance, listProp(p))]?.units ?? (p.units != null ? p.units : ""), "",
+        cell(describe(p, markUsed)), "", "", "", p.settable ? "Y" : "N", "", "", "",
+        isBinary(p) ? stateRef(f) : "",
+        isBinary(p) ? "" : f?.units ?? (p.units != null ? p.units : ""), "",
       ].join(";"));
     }
   }
-  return lines.join("\r\n") + "\r\n";
+  const ede = lines.join("\r\n") + "\r\n";
+  if (!stateRefs.size) return { ede, states: null };
+  // Binary objects: text 1 is the inactive (0) state, text 2 the active (1).
+  const st = [
+    "#State Text Reference - B.I.G.-EU",
+    `PROJECT_NAME;${cell(project) || "Loop Lab export"}`,
+    "#Reference Number;Text 1;Text 2",
+    ...[...stateRefs.entries()].map(([k, n]) => [n, ...k.split("\u0000")].join(";")),
+  ];
+  return { ede, states: st.join("\r\n") + "\r\n" };
 }
 
 // A plain-text page of everything you wrote down, for the job folder.
@@ -145,7 +195,7 @@ export function buildNotes(records, date = new Date()) {
     out.push(`${proj}`, "=".repeat(Math.max(8, proj.length)), "");
     for (const r of records.filter((x) => (x.project || "(no project)") === proj)) {
       const d = r.device;
-      out.push(`${d.name || "Device"} · device ${d.instance} · ${d.ip || ""}${d.network != null ? ` · net ${d.network} mac ${d.mac}` : ""}`);
+      out.push(`${r.label ? `${r.label} (${d.name || "device"})` : d.name || "Device"} · device ${d.instance} · ${d.ip || ""}${d.network != null ? ` · net ${d.network} mac ${d.mac}` : ""}`);
       const meta = [d.vendor, d.model, d.location && `location ${d.location}`, d.firmware && `firmware ${d.firmware}`].filter(Boolean);
       if (meta.length) out.push(meta.join(" · "));
       if (r.notes) out.push("", ...r.notes.split(/\r?\n/).map((l) => `  ${l}`));
