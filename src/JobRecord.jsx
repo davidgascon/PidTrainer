@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
   buildEdeFiles, buildNotes, isBinary, stateText, STATE_PRESETS, download, safeName, pointKey,
-  UNIT_OPTIONS, applyFacets, formatValue, withFacet, facetKey, listProp, mergePoints,
+  UNIT_OPTIONS, applyFacets, formatValue, withFacet, facetKey, listProp, mergePoints, retarget, validInstance, recordId,
 } from "./ede.js";
 
 /* Units and decimals for one value. Relabels only: picking °C for a point
@@ -118,7 +118,7 @@ const PAGE = 150;
  *         which case only the ticked points can be shown and exported.
  * live    true when the values are current
  */
-export default function JobRecord({ ui, record, update, points, live, author, setAuthor }) {
+export default function JobRecord({ ui, record, update, points, live, author, setAuthor, onCopy, exists }) {
   const { C, FONT_D, btn, btnSm } = ui;
   const [filter, setFilter] = useState("");
   // A saved record opens on its ticked points, unless none are ticked yet:
@@ -126,6 +126,14 @@ export default function JobRecord({ ui, record, update, points, live, author, se
   const [onlyChecked, setOnlyChecked] = useState(() => !live && Object.values(record.points || {}).some((p) => p.checked));
   const [limit, setLimit] = useState(PAGE);
   const [faceting, setFaceting] = useState(null);     // point key with the facet editor open
+  // "Export for another job": same points, another device instance
+  const [reuse, setReuse] = useState(false);
+  const [rInst, setRInst] = useState("");
+  const [rName, setRName] = useState("");
+  const [rProject, setRProject] = useState("");
+  const [rFull, setRFull] = useState(false);
+  const [rSave, setRSave] = useState(true);
+  const [rDone, setRDone] = useState(null);
   const input = { padding: "7px 9px", fontSize: 14, borderRadius: 4, border: `1px solid ${C.bezelLight}`, background: C.paper, color: C.ink, minWidth: 0, fontFamily: "inherit" };
   const small = { fontSize: 12, color: C.label, lineHeight: 1.45 };
 
@@ -258,6 +266,81 @@ export default function JobRecord({ ui, record, update, points, live, author, se
         <button onClick={() => download(`${safeName(record.project)}_${safeName(record.label || d.name || `dev${d.instance}`)}_notes.txt`, buildNotes([record]), "text/plain")}
           style={{ ...btn(false), flex: "1 1 110px" }}>Notes .txt</button>
       </div>
+
+      <button onClick={() => { setReuse((v) => !v); setRDone(null); if (!rProject) setRProject(""); }}
+        style={{ ...btn(false), width: "100%", marginTop: 8, borderStyle: "dashed" }}>
+        {reuse ? "Hide" : "Export for another job…"}
+      </button>
+      {reuse && (() => {
+        const ok = validInstance(rInst) && (checked.length > 0 || rFull);
+        const newDev = ok ? retarget(record, { instance: Number(rInst), name: rName }) : null;
+        const newId = newDev ? recordId(newDev) : null;
+        const clash = newId && newId === record.id;
+        const already = newId && exists && exists(newId);
+        const go = () => {
+          const list = rFull ? rows : checked;
+          const proj = rProject.trim() || record.project;
+          const { ede, states } = buildEdeFiles({ project: proj, author, markUsed: rFull,
+            devices: [{ device: newDev, label: record.label, notes: "", points: list, facets: record.facets }] });
+          const base = `${safeName(proj)}_${safeName(record.label || newDev.name || "device")}_${newDev.instance}_EDE_${rFull ? "full" : "used"}`;
+          download(`${base}.csv`, ede);
+          if (states) setTimeout(() => download(`${base}_StateTexts.csv`, states), 400);
+          let saved = false;
+          if (rSave && onCopy && !already) {
+            onCopy({
+              id: newId, project: proj, label: record.label || "", device: newDev, facets: record.facets || {},
+              notes: `Set up from ${newDev.basedOn.replace(/^Points from /, "")}.`,
+              points: Object.fromEntries(Object.entries(record.points || {}).map(([k, p]) => [k, { ...p }])),
+              copiedFrom: record.id, createdAt: Date.now(),
+            }, rows);
+            saved = true;
+          }
+          setRDone(`Exported for device ${newDev.instance}${saved ? `, and saved as a record in ${proj || "no project"}` : ""}.`);
+        };
+        return (
+          <div style={{ marginTop: 8, padding: "10px 12px", background: C.paper, border: `1px solid ${C.chassisDark}`, borderRadius: 4 }}>
+            <div style={{ ...small, marginBottom: 8 }}>
+              Same controller type on a new job? Export these points with the new device instance, ready to import before you're on site.
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+              <label style={small}>New device instance
+                <input value={rInst} onChange={(e) => { setRInst(e.target.value); setRDone(null); }} inputMode="numeric" placeholder="e.g. 43827"
+                  aria-label="New device instance" style={{ ...input, width: "100%", display: "block", marginTop: 2, borderColor: rInst && !validInstance(rInst) ? C.fault : C.bezelLight }} />
+              </label>
+              <label style={small}>Device name there
+                <input value={rName} onChange={(e) => setRName(e.target.value)} placeholder={d.name || ""}
+                  aria-label="Device name on the new job" style={{ ...input, width: "100%", display: "block", marginTop: 2 }} />
+              </label>
+              <label style={small}>New project
+                <input value={rProject} onChange={(e) => setRProject(e.target.value)} placeholder={record.project || "Project"}
+                  aria-label="New project" style={{ ...input, width: "100%", display: "block", marginTop: 2 }} />
+              </label>
+            </div>
+            <div style={{ display: "flex", gap: 14, marginTop: 8, flexWrap: "wrap", fontSize: 13 }}>
+              <label style={{ display: "flex", gap: 5, alignItems: "center", cursor: "pointer" }}>
+                <input type="radio" checked={!rFull} onChange={() => setRFull(false)} /> {checked.length} used point{checked.length === 1 ? "" : "s"}
+              </label>
+              {points && (
+                <label style={{ display: "flex", gap: 5, alignItems: "center", cursor: "pointer" }}>
+                  <input type="radio" checked={rFull} onChange={() => setRFull(true)} /> All {rows.length}, used marked
+                </label>
+              )}
+              {onCopy && (
+                <label style={{ display: "flex", gap: 5, alignItems: "center", cursor: "pointer" }}>
+                  <input type="checkbox" checked={rSave} onChange={(e) => setRSave(e.target.checked)} /> Also save it as a record for that job
+                </label>
+              )}
+            </div>
+            {rInst && !validInstance(rInst) && <div style={{ fontSize: 12, color: C.fault, marginTop: 6 }}>A device instance is a whole number from 0 to 4194302.</div>}
+            {clash && <div style={{ fontSize: 12, color: C.fault, marginTop: 6 }}>That's this controller's own instance and name.</div>}
+            {already && rSave && !clash && <div style={{ fontSize: 12, color: C.amber, marginTop: 6 }}>A record for device {rInst} with that name already exists. It won't be overwritten, but the export still works.</div>}
+            <button disabled={!ok || clash} onClick={go} style={{ ...btn(true), width: "100%", marginTop: 10 }}>
+              Export EDE for device {validInstance(rInst) ? rInst : "…"}
+            </button>
+            {rDone && <div style={{ fontSize: 12.5, color: C.ok, marginTop: 6 }}>{rDone}</div>}
+          </div>
+        );
+      })()}
     </div>
   );
 }

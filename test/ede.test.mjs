@@ -3,7 +3,7 @@
  *
  *   node test/ede.test.mjs
  */
-import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId, formatValue, applyFacets, withFacet, mergePoints, recordName, buildEdeFiles, stateText } from "../src/ede.js";
+import { buildEde, buildNotes, trimRecord, mergeRecords, safeName, recordId, formatValue, applyFacets, withFacet, mergePoints, recordName, buildEdeFiles, stateText, retarget, validInstance } from "../src/ede.js";
 
 const out = [];
 const check = (n, ok, extra) => out.push(`${ok ? "pass" : "FAIL"}  ${n}${extra ? `  (${extra})` : ""}`);
@@ -80,6 +80,13 @@ check("state text file lists each pair once", srows.length === 2 && srows[0] ===
 check("no state texts, no state file", buildEdeFiles({ project: "P", author: "", devices: [{ device: dev, points: [pts[1]] }] }).states === null);
 check("state text display", stateText(1, { states: ["Off", "Running"] }) === "Running" && stateText(0, { states: ["Off", "Running"] }) === "Off" && stateText(1, null) === null && stateText(55.2, { states: ["a", "b"] }) === null);
 check("a cleared state text facet is removed", !("k" in withFacet({ facets: { k: { states: ["a", "b"] } } }, "k", { units: null, text: null, decimals: null, states: ["", ""] }).facets));
+
+const moved = retarget({ project: "Kokusai", label: "ABB Drive", device: { instance: 104011, name: "AC Drive 104011", ip: "192.168.9.22", network: 5, mac: "0a", location: "MCC", model: "ACH580" } }, { instance: 43827, name: "" });
+check("retarget swaps the instance and drops site details", moved.instance === 43827 && moved.name === "AC Drive 104011" && moved.ip === "" && moved.network === null && moved.location === "" && moved.model === "ACH580" && /ABB Drive 104011, Kokusai/.test(moved.basedOn));
+const mrows = buildEde({ project: "New Job", author: "", devices: [{ device: moved, label: "ABB Drive", points: [{ type: 2, instance: 5, name: "Speed Ref", units: 98, settable: true }] }] })
+  .split("\r\n").filter(Boolean).slice(8).map((l) => l.split(";"));
+check("retargeted export uses the new instance everywhere", mrows.every((r) => r[1] === "43827") && mrows[0][4] === "43827" && mrows[1][4] === "5" && /Points from ABB Drive 104011/.test(mrows[0][5]) && !/192\.168/.test(mrows[0][5]));
+check("device instance validation", validInstance("43827") && validInstance("0") && !validInstance("4194303") && !validInstance("12a") && !validInstance("-1") && !validInstance(""));
 
 const rec = {
   id: recordId(dev), project: "Salmon Creek", notes: "Retuned", device: dev, updatedAt: 5,

@@ -460,6 +460,12 @@ export default function LiveLoop({ ui, version }) {
     fr.readAsText(file);
   };
   const ticked = (r) => Object.values(r.points || {}).filter((p) => p.checked);
+  // A record set up for another job from this one, with its point list.
+  const recordExists = (id) => !!(records[id] && !records[id].deleted);
+  const copyRecord = (rec, pointList) => {
+    updateRecord(rec.id, () => rec, rec.device);
+    if (pointList && pointList.length) putSnapshot(rec.id, pointList).then(scheduleSync);
+  };
   // Used points come from the record; the full list from each controller's
   // saved snapshot, with the used ones marked.
   const projectEde = async (proj, list, full) => {
@@ -846,7 +852,7 @@ export default function LiveLoop({ ui, version }) {
             Saved in this browser as you type. Points you map above are ticked for you.
           </div>
           <JobRecord ui={ui} record={liveRecord} points={points} live author={author} setAuthor={setAuthor}
-            update={(fn) => updateRecord(liveId, fn, liveDevice)} />
+            update={(fn) => updateRecord(liveId, fn, liveDevice)} onCopy={copyRecord} exists={recordExists} />
         </div>
       )}
 
@@ -864,7 +870,7 @@ export default function LiveLoop({ ui, version }) {
           </div>
           <div style={{ padding: 14 }}>
             <JobRecord key={`${viewing}:${!!viewPoints}`} ui={ui} record={records[viewing]} points={viewPoints} live={false} author={author} setAuthor={setAuthor}
-              update={(fn) => updateRecord(viewing, fn)} />
+              update={(fn) => updateRecord(viewing, fn)} onCopy={copyRecord} exists={recordExists} />
             <button onClick={() => setViewing(null)} style={{ ...btn(false), width: "100%", marginTop: 10 }}>Close</button>
           </div>
         </Modal>

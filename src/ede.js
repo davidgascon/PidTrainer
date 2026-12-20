@@ -86,6 +86,23 @@ export function formatValue(v, decimals) {
   return Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
 }
 export const recordId = (dev) => `${dev.instance}:${dev.name || ""}`;
+/**
+ * The same controller type on another job: same points, new device
+ * instance (and name, if it differs there). Site details that won't carry
+ * over (IP, MS/TP address, location) are dropped, and where it came from
+ * is noted so the export says what it's based on.
+ */
+export function retarget(record, { instance, name }) {
+  const d = record.device || {};
+  const from = `${(record.label && record.label.trim()) || d.name || "device"} ${d.instance}${record.project ? `, ${record.project}` : ""}`;
+  return {
+    ...d, instance, name: (name && name.trim()) || d.name,
+    ip: "", port: null, network: null, mac: null, location: "",
+    basedOn: `Points from ${from}`,
+  };
+}
+export const validInstance = (v) => /^\d+$/.test(String(v).trim()) && Number(v) >= 0 && Number(v) <= 4194302;
+
 // What to call a saved controller: your name for it, else its own.
 export const recordName = (r) => (r.label && r.label.trim()) || r.device?.name || `Device ${r.device?.instance}`;
 
@@ -159,7 +176,7 @@ export function buildEdeFiles({ project, author, devices, date = new Date(), mar
     // description instead.
     const devName = cell(dev.name) || `Device ${dev.instance}`;
     const nick = cell(label);
-    const devDesc = [nick && nick !== devName ? nick : "", dev.description, dev.location && `Location: ${dev.location}`, dev.ip && `IP ${dev.ip}`, notes]
+    const devDesc = [nick && nick !== devName ? nick : "", dev.basedOn, dev.description, dev.location && `Location: ${dev.location}`, dev.ip && `IP ${dev.ip}`, notes]
       .map((s) => cell(s)).filter(Boolean).join(" | ");
     lines.push([key(nick || devName, dev, { type: 8, instance: dev.instance }), dev.instance, devName, 8, dev.instance,
       devDesc, "", "", "", "", "", "", "", "", "", ""].join(";"));
